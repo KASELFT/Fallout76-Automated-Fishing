@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+debug_out/
+observe_out/
+state_*.png
+vanilla/
+vanilla_scripts/
+tools/extracted/
+.venv/
+venv/
+.env
+*.log
+*_annotated.png
+
+tests/assets/
