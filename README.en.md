@@ -26,6 +26,13 @@ It captures the game window, recognizes the fishing UI state from screen pixels,
 
 ---
 
+## Demo Videos
+
+- [Full game view + analysis indices (1 successful catch clip)](docs/media/three_cycles_full.mp4)
+- [Model view only (center grayscale disk, 5-frame history, model indices)](docs/media/three_cycles_model.mp4)
+
+---
+
 ## Features
 
 - **Prompt-gated state machine** (only takes over while the fishing UI is visible):
@@ -34,18 +41,38 @@ It captures the game window, recognizes the fishing UI state from screen pixels,
   - Sonar dial appears → `MINIGAME`: closed-loop mouse control
   - No prompt → `IDLE`: do nothing
 - **Pre-cast lure learning**: each time `E) Cast` appears, learns the lure hanging on the rod
-  (both bright/colourful and dark-silhouette polarities), stores its crop + HSV histogram, and picks
-  the fixed landing zone for the current camera view from the hanging-lure position.
+  (both bright/colourful and dark-silhouette polarities) and picks the fixed landing zone for the
+  current camera view from the hanging-lure position.
+- **Bait management (selectable at startup)**:
+  - Recognizes the selected bait name in the bottom bar (普通/改良/卓越鱼饵), ignoring ★, atom icons and count digits;
+  - Detects the "此鱼饵数量不足。" (not enough bait) message in the upper screen;
+  - **Standard mode (default)**: stops auto-fishing when bait runs out;
+  - **Auto-switch mode**: presses D to cycle to the next stocked bait; can target a specific bait or try a configured list until all are exhausted.
 - **Multi-view support**: normal view, reverse view, and facing-player view.
-- **Lighting-adaptive bite detection**:
-  - Local-contrast candidate detection (no fixed brightness threshold)
-  - 6-frame temporal median for locking the bobber (removes ripples / rain / fog drift)
-  - Normalized template correlation (`TM_CCOEFF_NORMED`) for bite detection, stable across
-    day / night / heavy fog brightness changes
+- **Lighting/location-adaptive bobber lock**:
+  - Local contrast + scene-adaptive chroma + learned hanging-lure histogram score candidate blobs;
+  - Normal view is preferred; reverse view requires very strong and position-consistent evidence;
+  - Pre-cast water reference + temporal-median `|current - reference|` finds the newly landed bobber at different locations;
+  - Golden/bright water uses small bobber appearance templates (`ml/weights/bobber_tpl_*.png`) as fallback.
+- **Tiny grayscale bite model (included in this repo)**:
+  - `ml/weights/bite_model.npz`: `45 → 32(ReLU) → 1(sigmoid)`, ~1500 params, pure NumPy inference;
+  - Uses only the **center disk** around the locked bobber over the last **5 frames**: grayscale residual, center texture, and frame-to-frame motion; no color, no surrounding water rings;
+  - Normalized by the current cast's floating baseline;
+  - A bite requires the center to stay completely disappeared:
+    - `prob ≥ 0.55 and tx < 0.72`, or strong collapse `tx < 0.58`;
+    - continuously for ≥ `0.20 s` and at least 3 frames;
+  - Short dips, small waves, and fake-bite bobbing do not trigger; falls back to rules when missing or `--no-bite-model`.
+  - Trained on dark/golden true/fake bite videos with 5× oversampling and 300 epochs.
 - **Closed-loop pointer tracking** in the minigame:
-  - Detects dial, fish icon, and the BetterFishing pointer ball
-  - Angular-velocity prediction lead
-  - Sends relative mouse deltas to snap the ball onto the fish icon and keep following it
+  - Detects dial, red-outline fish icon, and the BetterFishing pointer ball;
+  - Low-gain small-step relative mouse control (default gain 0.55, max step 100 px), fixed safe mid radius `0.60R`;
+  - Angular-velocity lead; if the ball is momentarily lost while progress drops, keeps steering from its last known position;
+  - Red-outline fish detection avoids confusing the pointer ball/glints with the fish near the center.
+- **Recording tools**:
+  - `--record-video`: full game view + analysis indices video;
+  - `--record-model-view`: model-view-only video;
+  - `--record-log`: per-frame CSV of all detection indices;
+  - `--record-cycles N`: stop after N complete fishing cycles.
 - **Built-in self-test**: `python autofish.py --self-test`
 - **Offline debugging**: `--debug` annotated screenshots, `--analyze IMAGE`
 
@@ -93,15 +120,24 @@ Dependencies: `numpy`, `opencv-python-headless`, `pywin32`.
 ## Usage
 
 1. Start the game and enter fishing mode at the water.
-2. Double-click `run.bat`, or run:
+2. Double-click `run.bat`; choose at startup:
+   - `1` Standard fishing (default): stop when bait is insufficient
+   - `2` Auto-switch bait: switch automatically with D when bait runs out; then enter a bait order:
+     - `all` (default): try 普通 → 改良 → 卓越 until all are exhausted
+     - `improved`: only switch to / use improved bait
+     - `common,improved,superb` (or Chinese names): switch in that order
+   CLI equivalents:
    ```bat
-   python autofish.py
+   python autofish.py --bait-mode standard
+   python autofish.py --bait-mode auto --bait-order all
+   python autofish.py --bait-mode auto --bait-order improved
    ```
-3. Switch back to the game window. **No start hotkey is needed.**
+3. Switch back to the game window. **No other start hotkey is needed.**
 4. The tool runs automatically:
    - Not fishing → logs `IDLE`, touches nothing
    - `E) Cast` appears → learns lure and casts
-   - `E) Start Reeling` appears → waits for the bobber to sink, then presses E
+   - Out of bait → standard mode stops; auto mode switches bait and continues
+   - `E) Start Reeling` appears → waits for the bobber to actually be pulled under, then presses E
    - Minigame appears → tracks the pointer ball
 5. Exit with `Win+F9`, or close the console window.
 
@@ -121,11 +157,21 @@ The start hotkey has been removed (runs on launch). For an optional manual toggl
 | `--dry-run` | off | Detect and print only; send no input |
 | `--debug` | off | Save annotated frames / lure crop to `debug_out/` |
 | `--no-auto-cast` | off | Do not auto-cast; only auto-hook/control |
-| `--pointer-gain` | `1.5` | Minigame pointer tracking gain; raise to `2.0~3.0` if laggy, lower to `1.0~1.2` if overshooting |
-| `--pointer-max-step` | `600` | Max relative mouse delta per frame |
+| `--bait-mode` | `standard` | `standard`: stop when out of bait; `auto`: switch bait automatically |
+| `--bait-order` | `all` | Auto mode order: `all` = common→improved→superb; or list like `improved`, `improved,superb` (Chinese names accepted) |
+| `--pointer-gain` | `0.55` | Minigame pointer tracking gain (small-step precision) |
+| `--pointer-max-step` | `100` | Max relative mouse delta per frame (px) |
+| `--aim-radius` | `0.60` | Fixed safe mid-radius target for the pointer ball |
+| `--record-video PATH` | off | Record full game view + analysis indices mp4 |
+| `--record-model-view PATH` | off | Record model-view-only mp4 |
+| `--record-log PATH` | off | Per-frame CSV of all detection indices |
+| `--record-cycles N` | `0` | Stop after N complete fishing cycles |
+| `--record-max-seconds S` | `0` | Max recording seconds, 0=unlimited |
 | `--lead` | `0.06` | Fish angular-velocity prediction lead (seconds) |
 | `--fps` | `30` | Loop rate cap |
 | `--bobber-roi` | `auto` | Auto-select fixed landing zone by camera view, or set `x0,y0,x1,y1` |
+| `--bite-model` | `auto` | Path to tiny bite model; default `ml/weights/bite_model.npz`, falls back to rules when missing |
+| `--no-bite-model` | off | Disable the tiny bite model (rules only) |
 | `--toggle-key` | empty | Optional manual toggle hotkey |
 | `--self-test` | — | Run built-in self-test |
 | `--analyze IMAGE` | — | Analyze an image offline and save an annotated copy |
@@ -134,7 +180,8 @@ Examples:
 
 ```bat
 python autofish.py --debug
-python autofish.py --pointer-gain 2.2 --lead 0.08
+python autofish.py --bait-mode auto --bait-order all
+python autofish.py --bait-mode auto --bait-order all --record-video game.mp4 --record-model-view model.mp4 --record-log metrics.csv --record-cycles 3
 python autofish.py --analyze your_screenshot.png
 ```
 
@@ -168,13 +215,15 @@ The repository does not include test assets; if local `tests/assets/` is absent,
 ```text
 Fallout76AutoFish/
 ├─ autofish.py              # Main app: state machine, hotkeys, input control, self-test
-├─ f76_vision.py            # Vision: prompts, dial, fish, pointer ball, lure learning, bobber tracker
+├─ f76_vision.py            # Vision: prompts, bait names/out-of-bait message, dial, fish, pointer ball, bobber tracker
 ├─ f76win.py                # Win32 capture (PrintWindow) and SendInput mouse/keyboard
-├─ templates/               # Bottom prompt text templates
+├─ templates/               # UI templates: prompts, 3 bait names, out-of-bait message
+├─ ml/                      # Grayscale bite model: features/training/collection scripts + included weights
+├─ docs/
+│  ├─ game-analysis.md      # Game file/UI analysis notes
+│  └─ media/                # Demo videos (compressed)
 ├─ tools/
 │  └─ extract_ba2.py        # Research helper to extract SWFs from game BA2 archives
-├─ docs/
-│  └─ game-analysis.md      # Game file / UI analysis notes
 ├─ README.md                # Chinese README
 ├─ README.en.md             # English README (this file)
 ├─ THIRD_PARTY_NOTICES.md   # Third-party credits & notices (BetterFishing, Fallout 76)
@@ -188,11 +237,17 @@ Fallout76AutoFish/
 ## Tuning Tips
 
 - **Bobber / bite**
-  - `--bobber-roi auto` picks the landing zone from the hanging lure position.
-  - If you change position/view and the landing area differs, set it manually, e.g. `--bobber-roi 0.42,0.55,0.82,0.88`.
+  - `--bobber-roi auto` learns the view and selects the normal landing band automatically.
+  - When changing spots/views, the pre-cast water reference difference finds the bobber automatically; no manual coordinates needed.
+  - Bite detection uses only the center disk over 5 consecutive grayscale frames and requires complete disappearance for at least 0.20 s.
+  - Use `--record-model-view` and `--record-log` to inspect the exact model input and per-frame indices.
+- **Bait**
+  - Standard mode stops when it detects `此鱼饵数量不足。`.
+  - Auto mode follows `--bait-order`: e.g. `--bait-order improved` only uses improved bait;
+    `--bait-order all` tries common→improved→superb and stops only when all are exhausted.
 - **Minigame pointer**
-  - Lagging angle: `--pointer-gain 2.2 --lead 0.08`
-  - Overshoot / jitter: `--pointer-gain 1.1`
+  - Precision first: keep defaults `--pointer-gain 0.55 --pointer-max-step 100 --aim-radius 0.60`;
+  - Do not raise the gain aggressively; large per-step cursor jumps cause overshoot and edge dead-zone sticking.
 - **Non-Chinese UI**
   - Replace `templates/prompt_cast.png` and `templates/prompt_reel.png`.
   - Use `--debug` / `--analyze` to verify match scores.

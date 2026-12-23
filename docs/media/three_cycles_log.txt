@@ -1,0 +1,163 @@
+ 咬钩小模型: 已加载 (ml/weights/bite_model.npz)
+指数日志输出: three_cycles.csv
+模型视野录像输出: three_cycles_model.mp4
+录像输出: three_cycles_full.mp4
+============================================================
+ Fallout 76 自动钓鱼  |  窗口句柄: <hwnd>
+ 客户区: 2560x1440
+ 已自动启动（无需按快捷键）  WIN+F9 = 退出    WIN+F10 = 保存截图
+ 逻辑: 未检测到 "E) 抛竿 / E) 开始卷线" 时完全待机(IDLE)，不碰鼠标；
+       检测到钓鱼提示后才接管（抛竿 → 等浮漂下沉咬钩 → 小游戏跟球）。
+ 鱼饵模式: 自动切换（顺序: 全部(普通→改良→卓越)）
+============================================================
+[+0.00s] 当前鱼饵: 改良鱼饵 (匹配 0.95)
+[+0.00s] 抛竿前已识别鱼饵外观: 归一化位置(0.502,0.345) 尺寸112x112px 彩度33.3
+[+0.00s] WAITING | cast=0.96 reel=0.49 dial=- fish=- fg=True
+[+0.73s] 检测到抛竿提示 → 按 E 抛竿（已记录抛竿前水面参照）
+[+1.53s] OTHER | cast=0.48 reel=0.43 dial=- fish=- fg=True
+[+3.60s] OTHER | cast=0.48 reel=0.43 dial=- fish=- fg=True
+[+3.72s] IDLE | cast=0.48 reel=0.43 dial=- fish=- fg=True
+[+4.47s] BOBBERING | cast=0.53 reel=0.95 dial=- fish=- bob=searching hits=1 fg=True
+[+6.58s] BOBBERING | cast=0.53 reel=0.96 dial=- fish=- bob=locked(1578,1172) color=749 corr=0.62 wd=6.99 wc=0.66 de=15.47 prob=0.00 tx=1.14 miss=0 fg=True
+[+8.66s] BOBBERING | cast=0.53 reel=0.95 dial=- fish=- bob=locked(1578,1172) color=468 corr=0.43 wd=6.82 wc=0.52 de=13.24 prob=0.36 tx=0.83 miss=0 fg=True
+[+10.77s] BOBBERING | cast=0.53 reel=0.96 dial=- fish=- bob=locked(1578,1172) color=677 corr=0.57 wd=6.72 wc=0.68 de=15.56 prob=0.00 tx=1.12 miss=0 fg=True
+[+12.90s] BOBBERING | cast=0.53 reel=0.96 dial=- fish=- bob=locked(1578,1172) color=859 corr=0.51 wd=7.76 wc=0.58 de=16.66 prob=0.00 tx=1.14 miss=0 fg=True
+[+14.95s] BOBBERING | cast=0.53 reel=0.96 dial=- fish=- bob=locked(1578,1172) color=864 corr=0.55 wd=7.08 wc=0.67 de=15.27 prob=0.00 tx=1.13 miss=0 fg=True
+[+17.01s] BOBBERING | cast=0.54 reel=0.96 dial=- fish=- bob=locked(1578,1172) color=874 corr=0.57 wd=7.07 wc=0.62 de=15.38 prob=0.00 tx=1.08 miss=0 fg=True
+[+19.03s] BOBBERING | cast=0.53 reel=0.96 dial=- fish=- bob=locked(1578,1172) color=721 corr=0.53 wd=6.76 wc=0.71 de=15.18 prob=0.00 tx=1.07 miss=0 fg=True
+[+21.07s] BOBBERING | cast=0.53 reel=0.95 dial=- fish=- bob=locked(1578,1172) color=571 corr=0.60 wd=7.40 wc=0.65 de=15.74 prob=0.00 tx=1.12 miss=0 fg=True
+[+22.70s] 检测到浮漂持续完整消失（咬钩 0.24s, prob=1.00, tx=0.59）→ 按 E 提竿
+[+23.14s] BOBBERING | cast=0.53 reel=0.95 dial=- fish=- bob=triggered fg=True
+[+23.27s] MINIGAME | cast=0.47 reel=0.43 dial=(2113,952 r=319) fish=ang=90.7 p=0.04 fg=True
+[+23.73s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=307.3 p=0.34 ball=306deg(0.51R) fg=True
+[+24.18s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=308.7 p=0.35 ball=306deg(0.50R) fg=True
+[+24.65s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=307.7 p=0.36 ball=307deg(0.60R) fg=True
+[+25.10s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=306.6 p=0.45 ball=315deg(0.65R) fg=True
+[+25.61s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=281.2 p=0.45 ball=289deg(0.65R) fg=True
+[+26.09s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=265.7 p=0.45 ball=252deg(0.57R) fg=True
+[+26.55s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=263.1 p=0.55 ball=258deg(0.63R) fg=True
+[+27.03s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=265.4 p=0.64 ball=268deg(0.60R) fg=True
+[+27.49s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=302.4 p=0.60 ball=305deg(0.64R) fg=True
+[+27.96s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=302.3 p=0.69 ball=301deg(0.60R) fg=True
+[+28.41s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=301.8 p=0.74 ball=303deg(0.60R) fg=True
+[+28.87s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=277.8 p=0.86 ball=274deg(0.62R) fg=True
+[+29.37s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=278.4 p=0.99 ball=279deg(0.60R) fg=True
+[+29.58s] OTHER | cast=0.42 reel=0.43 dial=- fish=- fg=True
+[+30.09s] 小游戏结束（圆盘消失）→ 按 E 继续
+[+31.32s] 小游戏结束（圆盘消失）→ 按 E 继续
+[+31.59s] OTHER | cast=0.48 reel=0.43 dial=- fish=- fg=True
+[+32.05s] IDLE | cast=0.48 reel=0.43 dial=- fish=- fg=True
+[+40.49s] 抛竿前已识别鱼饵外观: 归一化位置(0.502,0.345) 尺寸112x112px 彩度53.5
+[+40.49s] WAITING | cast=0.96 reel=0.49 dial=- fish=- fg=True
+[+41.32s] 检测到抛竿提示 → 按 E 抛竿（已记录抛竿前水面参照）
+已完成钓鱼流程 1
+[+42.27s] OTHER | cast=0.48 reel=0.43 dial=- fish=- fg=True
+[+44.29s] OTHER | cast=0.48 reel=0.43 dial=- fish=- fg=True
+[+44.41s] IDLE | cast=0.48 reel=0.43 dial=- fish=- fg=True
+[+45.17s] BOBBERING | cast=0.53 reel=0.96 dial=- fish=- bob=searching hits=1 fg=True
+[+47.20s] BOBBERING | cast=0.53 reel=0.95 dial=- fish=- bob=locked(1578,1174) color=727 corr=0.57 wd=7.93 wc=0.57 de=16.39 prob=0.00 tx=1.03 miss=0 fg=True
+[+49.20s] BOBBERING | cast=0.53 reel=0.96 dial=- fish=- bob=locked(1578,1174) color=764 corr=0.54 wd=7.51 wc=0.56 de=16.52 prob=0.00 tx=1.01 miss=0 fg=True
+[+51.24s] BOBBERING | cast=0.53 reel=0.95 dial=- fish=- bob=locked(1578,1174) color=856 corr=0.61 wd=6.59 wc=0.69 de=15.26 prob=0.00 tx=1.05 miss=0 fg=True
+[+53.25s] BOBBERING | cast=0.54 reel=0.95 dial=- fish=- bob=locked(1578,1174) color=815 corr=0.63 wd=6.92 wc=0.70 de=15.82 prob=0.00 tx=1.03 miss=0 fg=True
+[+55.25s] BOBBERING | cast=0.54 reel=0.95 dial=- fish=- bob=locked(1578,1174) color=861 corr=0.61 wd=6.60 wc=0.67 de=15.74 prob=0.00 tx=1.06 miss=0 fg=True
+[+57.33s] BOBBERING | cast=0.53 reel=0.96 dial=- fish=- bob=locked(1578,1174) color=712 corr=0.58 wd=6.93 wc=0.60 de=16.28 prob=0.00 tx=1.05 miss=0 fg=True
+[+59.46s] BOBBERING | cast=0.53 reel=0.95 dial=- fish=- bob=locked(1578,1174) color=868 corr=0.56 wd=7.77 wc=0.63 de=16.30 prob=0.00 tx=1.05 miss=0 fg=True
+[+60.50s] 检测到浮漂持续完整消失（咬钩 0.30s, prob=1.00, tx=0.63）→ 按 E 提竿
+[+61.09s] MINIGAME | cast=0.53 reel=0.50 dial=(2113,952 r=319) fish=ang=338.4 p=0.28 fg=True
+[+61.55s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=338.4 p=0.28 ball=338deg(0.63R) fg=True
+[+62.05s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=338.4 p=0.29 ball=338deg(0.57R) fg=True
+[+62.52s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=338.6 p=0.33 ball=335deg(0.60R) fg=True
+[+62.98s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=326.2 p=0.38 ball=337deg(0.60R) fg=True
+[+63.44s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=282.9 p=0.33 ball=288deg(0.62R) fg=True
+[+63.90s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=258.1 p=0.25 ball=250deg(0.61R) fg=True
+[+64.38s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=257.4 p=0.33 ball=257deg(0.60R) fg=True
+[+64.87s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=292.0 p=0.33 ball=282deg(0.61R) fg=True
+[+65.36s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=340.4 p=0.17 ball=333deg(0.60R) fg=True
+[+65.84s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=340.4 p=0.22 ball=337deg(0.60R) fg=True
+[+66.29s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=340.2 p=0.28 ball=341deg(0.60R) fg=True
+[+66.79s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=25.3 p=0.22 ball=23deg(0.64R) fg=True
+[+67.25s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=65.0 p=0.09 ball=69deg(0.62R) fg=True
+[+67.75s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=64.5 p=0.16 ball=64deg(0.60R) fg=True
+[+68.24s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=44.0 p=0.25 ball=57deg(0.60R) fg=True
+[+68.74s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=5.4 p=0.17 ball=359deg(0.61R) fg=True
+[+69.22s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=5.5 p=0.29 ball=6deg(0.60R) fg=True
+[+69.68s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=5.5 p=0.38 ball=9deg(0.55R) fg=True
+[+70.17s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=5.0 p=0.50 ball=4deg(0.63R) fg=True
+[+70.62s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=5.6 p=0.63 ball=6deg(0.58R) fg=True
+[+71.07s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=5.3 p=0.71 ball=6deg(0.60R) fg=True
+[+71.53s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=5.4 p=0.84 ball=6deg(0.60R) fg=True
+[+72.00s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=6.1 p=0.95 ball=6deg(0.60R) fg=True
+[+72.49s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=52.1 p=0.85 ball=49deg(0.63R) fg=True
+[+72.96s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=65.3 p=0.87 ball=69deg(0.60R) fg=True
+[+73.43s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=67.8 p=0.99 ball=64deg(0.60R) fg=True
+[+73.84s] OTHER | cast=0.48 reel=0.43 dial=- fish=- fg=True
+[+74.33s] 小游戏结束（圆盘消失）→ 按 E 继续
+[+75.54s] 小游戏结束（圆盘消失）→ 按 E 继续
+[+75.84s] OTHER | cast=0.48 reel=0.43 dial=- fish=- fg=True
+[+76.29s] IDLE | cast=0.48 reel=0.43 dial=- fish=- fg=True
+[+84.69s] 抛竿前已识别鱼饵外观: 归一化位置(0.502,0.345) 尺寸112x112px 彩度56.2
+[+84.69s] WAITING | cast=0.96 reel=0.49 dial=- fish=- fg=True
+[+85.52s] 检测到抛竿提示 → 按 E 抛竿（已记录抛竿前水面参照）
+已完成钓鱼流程 2
+[+86.49s] OTHER | cast=0.48 reel=0.43 dial=- fish=- fg=True
+[+88.52s] OTHER | cast=0.48 reel=0.43 dial=- fish=- fg=True
+[+88.63s] IDLE | cast=0.48 reel=0.43 dial=- fish=- fg=True
+[+89.31s] BOBBERING | cast=0.53 reel=0.96 dial=- fish=- bob=searching hits=1 fg=True
+[+91.38s] BOBBERING | cast=0.53 reel=0.95 dial=- fish=- bob=locked(1576,1178) color=828 corr=0.56 wd=6.81 wc=0.64 de=15.99 prob=0.00 tx=1.14 miss=0 fg=True
+[+93.39s] BOBBERING | cast=0.53 reel=0.95 dial=- fish=- bob=locked(1576,1178) color=794 corr=0.53 wd=6.86 wc=0.59 de=16.45 prob=0.00 tx=1.08 miss=0 fg=True
+[+95.50s] BOBBERING | cast=0.53 reel=0.95 dial=- fish=- bob=locked(1576,1178) color=834 corr=0.54 wd=6.81 wc=0.68 de=15.91 prob=0.00 tx=1.11 miss=0 fg=True
+[+97.57s] BOBBERING | cast=0.53 reel=0.96 dial=- fish=- bob=locked(1576,1178) color=913 corr=0.57 wd=6.34 wc=0.69 de=15.23 prob=0.00 tx=1.09 miss=0 fg=True
+[+99.65s] BOBBERING | cast=0.53 reel=0.95 dial=- fish=- bob=locked(1576,1178) color=723 corr=0.59 wd=5.93 wc=0.76 de=14.84 prob=0.00 tx=1.07 miss=0 fg=True
+[+101.69s] BOBBERING | cast=0.53 reel=0.96 dial=- fish=- bob=locked(1576,1178) color=903 corr=0.54 wd=6.82 wc=0.72 de=15.65 prob=0.00 tx=1.12 miss=0 fg=True
+[+103.79s] BOBBERING | cast=0.53 reel=0.95 dial=- fish=- bob=locked(1576,1178) color=839 corr=0.55 wd=6.32 wc=0.69 de=15.59 prob=0.00 tx=1.09 miss=0 fg=True
+[+105.89s] BOBBERING | cast=0.53 reel=0.96 dial=- fish=- bob=locked(1576,1178) color=925 corr=0.57 wd=6.92 wc=0.64 de=16.33 prob=0.00 tx=1.12 miss=0 fg=True
+[+106.82s] 检测到浮漂持续完整消失（咬钩 0.22s, prob=0.99, tx=0.57）→ 按 E 提竿
+[+107.48s] MINIGAME | cast=0.53 reel=0.49 dial=(2113,952 r=319) fish=ang=164.7 p=0.34 fg=True
+[+107.94s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=164.7 p=0.34 ball=165deg(0.35R) fg=True
+[+108.42s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=165.7 p=0.34 ball=178deg(0.41R) fg=True
+[+108.88s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=164.8 p=0.24 ball=165deg(0.59R) fg=True
+[+109.33s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=164.9 p=0.28 ball=164deg(0.62R) fg=True
+[+109.80s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=109.0 p=0.17 ball=115deg(0.67R) fg=True
+[+110.26s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=109.1 p=0.15 ball=122deg(0.59R) fg=True
+[+110.73s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=109.2 p=0.20 ball=110deg(0.59R) fg=True
+[+111.24s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=109.4 p=0.25 ball=109deg(0.60R) fg=True
+[+111.69s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=130.1 p=0.28 ball=112deg(0.60R) fg=True
+[+112.15s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=161.5 p=0.12 ball=178deg(0.63R) fg=True
+[+112.60s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=161.9 p=0.19 ball=163deg(0.61R) fg=True
+[+113.07s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=161.3 p=0.23 ball=161deg(0.60R) fg=True
+[+113.56s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=161.1 p=0.28 ball=161deg(0.60R) fg=True
+[+114.03s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=192.6 p=0.28 ball=175deg(0.60R) fg=True
+[+114.52s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=222.7 p=0.14 ball=231deg(0.59R) fg=True
+[+114.98s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=223.3 p=0.20 ball=224deg(0.60R) fg=True
+[+115.46s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=222.0 p=0.23 ball=222deg(0.60R) fg=True
+[+115.95s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=257.5 p=0.20 ball=243deg(0.60R) fg=True
+[+116.43s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=288.5 p=0.05 ball=298deg(0.59R) fg=True
+[+116.88s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=288.1 p=0.10 ball=290deg(0.60R) fg=True
+[+117.39s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=288.8 p=0.16 ball=288deg(0.60R) fg=True
+[+117.84s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=288.7 p=0.21 ball=288deg(0.60R) fg=True
+[+118.33s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=341.9 p=0.10 ball=345deg(0.66R) fg=True
+[+118.83s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=341.8 p=0.12 ball=340deg(0.61R) fg=True
+[+119.30s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=343.3 p=0.19 ball=342deg(0.60R) fg=True
+[+119.78s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=341.7 p=0.26 ball=342deg(0.60R) fg=True
+[+120.27s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=342.2 p=0.34 ball=342deg(0.60R) fg=True
+[+120.75s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=342.2 p=0.40 ball=342deg(0.60R) fg=True
+[+121.24s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=341.3 p=0.48 ball=346deg(0.57R) fg=True
+[+121.73s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=342.2 p=0.57 ball=345deg(0.59R) fg=True
+[+122.23s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=343.4 p=0.65 ball=345deg(0.60R) fg=True
+[+122.71s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=303.4 p=0.59 ball=302deg(0.64R) fg=True
+[+123.18s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=305.0 p=0.64 ball=309deg(0.60R) fg=True
+[+123.67s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=305.5 p=0.71 ball=306deg(0.60R) fg=True
+[+124.12s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=305.7 p=0.77 ball=306deg(0.60R) fg=True
+[+124.58s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=305.3 p=0.84 ball=304deg(0.60R) fg=True
+[+125.04s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=305.3 p=0.91 ball=304deg(0.60R) fg=True
+[+125.51s] MINIGAME | cast=0.00 reel=0.00 dial=(2113,952 r=319) fish=ang=305.6 p=0.99 ball=304deg(0.60R) fg=True
+[+125.83s] OTHER | cast=0.49 reel=0.43 dial=- fish=- fg=True
+[+126.23s] 小游戏结束（圆盘消失）→ 按 E 继续
+[+127.47s] 小游戏结束（圆盘消失）→ 按 E 继续
+[+127.85s] OTHER | cast=0.49 reel=0.43 dial=- fish=- fg=True
+[+128.34s] IDLE | cast=0.48 reel=0.43 dial=- fish=- fg=True
+[+137.12s] 抛竿前已识别鱼饵外观: 归一化位置(0.502,0.345) 尺寸112x112px 彩度86.0
+[+137.12s] WAITING | cast=0.95 reel=0.49 dial=- fish=- fg=True
+[+137.93s] 检测到抛竿提示 → 按 E 抛竿（已记录抛竿前水面参照）
+已完成钓鱼流程 3
+录像完成

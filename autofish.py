@@ -35,10 +35,22 @@ import numpy as np
 from f76_vision import Vision, BobberTracker
 from f76win import (
     WindowCapture, find_game_window, get_client_geometry, is_foreground,
-    key_pressed, tap_key, move_mouse_abs, move_mouse_to, move_mouse_rel, set_cursor_pos,
+    key_pressed, key_down, key_up, tap_key, move_mouse_abs, move_mouse_to,
+    move_mouse_rel, set_cursor_pos,
 )
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def _display_path(p):
+    """Path safe to print/log: repo-relative when inside the project, else basename."""
+    try:
+        ap = os.path.abspath(p)
+        if os.path.commonpath([ap, BASE_DIR]) == BASE_DIR:
+            return os.path.relpath(ap, BASE_DIR)
+    except Exception:
+        pass
+    return os.path.basename(str(p))
 try:
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
     sys.stderr.reconfigure(encoding='utf-8', errors='replace')
@@ -84,6 +96,61 @@ def parse_hotkey(spec: str):
     return mod_groups, _KEY_VKS[key_tok]
 
 
+class AsyncCapture(threading.Thread):
+    """Continuously grab frames in a background thread (PrintWindow ~38ms).
+
+    Vision processing then always works on the newest frame, roughly doubling
+    the effective detection rate compared with capture+processing in one loop.
+    """
+
+    def __init__(self, hwnd):
+        super().__init__(daemon=True)
+        self.hwnd = hwnd
+        self._halt_flag = False
+        self._cond = threading.Condition()
+        self._frame = None
+        self._seq = 0
+        self._err = None
+        self._cap = WindowCapture(hwnd)
+
+    def run(self):
+        while not self._halt_flag:
+            if not is_foreground(self.hwnd):
+                time.sleep(0.05)
+                continue
+            try:
+                fr = self._cap.capture()
+                with self._cond:
+                    self._frame = fr
+                    self._seq += 1
+                    self._err = None
+                    self._cond.notify_all()
+            except Exception as ex:
+                with self._cond:
+                    self._err = ex
+                    self._cond.notify_all()
+                time.sleep(0.2)
+
+    def latest(self, after_seq=0, timeout=0.5):
+        with self._cond:
+            if self._seq == after_seq:
+                self._cond.wait(timeout)
+            if self._seq > after_seq and self._frame is not None:
+                return self._frame, self._seq, None
+            if self._err is not None:
+                return None, after_seq, self._err
+            if self._frame is not None:
+                return self._frame, self._seq, None
+            return None, after_seq, None
+
+    def stop(self):
+        self._halt_flag = True
+        try:
+            self._cap.close()
+        except Exception:
+            pass
+
+
 class MouseDriver(threading.Thread):
     """Sends small relative mouse moves at ~60 Hz along the latest fish angle.
 
@@ -96,7 +163,7 @@ class MouseDriver(threading.Thread):
     def __init__(self):
         super().__init__(daemon=True)
         self._lock = threading.Lock()
-        self._stop = False
+        self._halt_flag = False
         self._active = False
         self._angle = 0.0
         self._speed = 300.0
@@ -113,13 +180,13 @@ class MouseDriver(threading.Thread):
                 self._center = center
 
     def shutdown(self):
-        self._stop = True
+        self._halt_flag = True
 
     def run(self):
         acc = 0.0
         last = time.perf_counter()
         last_recenter = 0.0
-        while not self._stop:
+        while not self._halt_flag:
             now = time.perf_counter()
             dt = now - last
             last = now
@@ -177,6 +244,194 @@ def scale_candidates(frame_h: int, ui_scale: float):
     return [base * f for f in (0.95, 1.0, 1.05)]
 
 
+def _draw_record_overlay(frame, state, prompts, dial, fish, ball, binfo,
+                         bait_name, now, frame_no):
+    """Draw analysis indices onto a 1280x720 copy for the recorded video."""
+    small = cv2.resize(frame, (1280, 720), interpolation=cv2.INTER_AREA)
+    if binfo and binfo.get('state') == 'locked':
+        try:
+            lx, ly = int(binfo.get('x', 0)), int(binfo.get('y', 0))
+            cv2.circle(small, (lx, ly), 40, (0, 255, 0), 2)
+            cv2.drawMarker(small, (lx, ly), (0, 255, 0), cv2.MARKER_CROSS, 24, 2)
+        except Exception:
+            pass
+    elif dial is not None:
+        cx, cy, r = int(dial['cx'] * 0.5), int(dial['cy'] * 0.5), int(dial['r'] * 0.5)
+        cv2.circle(small, (cx, cy), r, (0, 255, 0), 2)
+        cv2.drawMarker(small, (cx, cy), (0, 255, 0), cv2.MARKER_CROSS, 24, 2)
+        if fish:
+            fx, fy = int(fish['x'] * 0.5), int(fish['y'] * 0.5)
+            cv2.circle(small, (fx, fy), 10, (255, 0, 255), 2)
+            cv2.putText(small, 'fish %.0f p=%.2f' % (fish['angle_deg'], fish['progress']),
+                        (fx + 12, fy - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 0, 255), 2)
+        if ball:
+            bx, by = int(ball['x'] * 0.5), int(ball['y'] * 0.5)
+            cv2.circle(small, (bx, by), 9, (255, 255, 0), 2)
+    p = prompts or {}
+    lines = []
+    lines.append('STATE: %-9s  frame=%d  t=%.2f' % (state, frame_no, now))
+    lines.append('BAIT: %-8s  cast=%.2f reel=%.2f' % (
+        bait_name or '-', p.get('cast_score', 0.0), p.get('reel_score', 0.0)))
+    if binfo:
+        if binfo.get('state') == 'locked':
+            def fmt(v):
+                return ('%.2f' % v) if v is not None else '-'
+            lines.append('LOCK (%d,%d)  color=%s corr=%.2f' % (
+                binfo.get('x', 0), binfo.get('y', 0), binfo.get('count', '-'),
+                binfo.get('corr', 0.0)))
+            lines.append('WD=%s WC=%s DE=%s' % (
+                fmt(binfo.get('water_diff')), fmt(binfo.get('water_corr')),
+                fmt(binfo.get('color_diff'))))
+            lines.append('PROB=%s  TX=%s' % (
+                fmt(binfo.get('prob')), fmt(binfo.get('tex_avg'))))
+        else:
+            lines.append('LOCK: searching hits=%s' % binfo.get('hits', 0))
+    if dial:
+        lines.append('DIAL center=(%.0f,%.0f) r=%.0f' % (dial['cx'], dial['cy'], dial['r']))
+    if fish:
+        lines.append('FISH ang=%.1f p=%.2f' % (fish['angle_deg'], fish['progress']))
+    if ball:
+        lines.append('BALL ang=%.1f r=%.2f' % (
+            ball['angle_deg'],
+            ball['radius'] / max(1.0, dial['r']) if dial else 0.0))
+    ph = 26 * len(lines) + 16
+    overlay = small.copy()
+    cv2.rectangle(overlay, (12, 12), (650, 12 + ph), (0, 0, 0), -1)
+    cv2.addWeighted(overlay, 0.62, small, 0.38, 0, small)
+    y = 36
+    for ln in lines:
+        color = (0, 255, 255)
+        if 'PROB=' in ln and binfo:
+            prob = binfo.get('prob')
+            tx = binfo.get('tex_avg')
+            if prob is not None and prob >= 0.55 and tx is not None and tx < 0.65:
+                color = (0, 0, 255)
+        cv2.putText(small, ln, (22, y), cv2.FONT_HERSHEY_SIMPLEX, 0.58, color, 1, cv2.LINE_AA)
+        y += 26
+    if binfo and binfo.get('prob') is not None:
+        prob = float(binfo['prob'])
+        bx0, by0 = 22, y + 2
+        cv2.rectangle(small, (bx0, by0), (bx0 + 240, by0 + 12), (80, 80, 80), 1)
+        cv2.rectangle(small, (bx0, by0),
+                      (bx0 + int(240 * max(0.0, min(1.0, prob))), by0 + 12),
+                      (0, 0, 255) if prob >= 0.55 else (0, 200, 255), -1)
+        cv2.putText(small, 'prob %.2f (>=0.55/0.75)' % prob, (bx0 + 252, by0 + 12),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
+        y += 24
+        tx = binfo.get('tex_avg')
+        if tx is not None:
+            val = max(0.0, min(1.5, float(tx)))
+            cv2.rectangle(small, (bx0, y + 2), (bx0 + 240, y + 14), (80, 80, 80), 1)
+            cv2.rectangle(small, (bx0, y + 2),
+                          (bx0 + int(240 * min(1.0, val / 1.5)), y + 14),
+                          (255, 0, 0) if val < 0.65 else (0, 200, 255), -1)
+            cv2.putText(small, 'tx %.2f (bite<0.65 / <0.58)' % val, (bx0 + 252, y + 14),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
+    return small
+
+
+def _draw_model_view(bobber, state, now, frame_no):
+    """Render ONLY what the bite model sees: grayscale center-disk patches."""
+    canvas = np.full((720, 1280, 3), 16, dtype=np.uint8)
+    cv2.putText(canvas, 'MODEL VIEW ONLY - grayscale center disk, 5-frame history',
+                (20, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.72, (0, 255, 255), 2, cv2.LINE_AA)
+    cv2.putText(canvas, 'STATE %s  frame=%d  t=%.2f' % (state, frame_no, now),
+                (20, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (220, 220, 220), 1, cv2.LINE_AA)
+    ref = bobber.last_model_ref
+    cur = bobber.last_model_patch
+    if ref is None or cur is None:
+        cv2.putText(canvas, 'waiting for bobber lock...' if state != 'BOBBERING' else 'waiting for first patches...',
+                    (40, 150), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 200, 255), 2, cv2.LINE_AA)
+        return canvas
+    ref_g = cv2.cvtColor(ref, cv2.COLOR_BGR2GRAY)
+    cur_g = cv2.cvtColor(cur, cv2.COLOR_BGR2GRAY)
+    # center disk mask (model attention only inside this disk)
+    yy, xx = np.ogrid[:64, :64]
+    disk = ((xx - 32) ** 2 + (yy - 32) ** 2) <= (20 ** 2)
+    ref_m = np.where(disk, ref_g, 0).astype(np.uint8)
+    cur_m = np.where(disk, cur_g, 0).astype(np.uint8)
+    diff = np.where(disk, np.abs(cur_g.astype(np.int16) - ref_g.astype(np.int16)), 0)
+    diff = np.clip(diff * 4, 0, 255).astype(np.uint8)
+
+    def enlarge(g, w=300):
+        img = cv2.resize(g, (w, w), interpolation=cv2.INTER_NEAREST)
+        bgr = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+        if w == 300:
+            cv2.circle(bgr, (150, 150), 100, (0, 255, 0), 2)
+        return bgr
+
+    p_ref = enlarge(ref_m, 300)
+    p_cur = enlarge(cur_m, 300)
+    p_dif = enlarge(diff, 300)
+    canvas[80:380, 20:320] = p_ref
+    canvas[80:380, 340:640] = p_cur
+    canvas[80:380, 660:960] = p_dif
+    for x, txt in [(20, 'REF R (pre-cast water)'), (340, 'CURRENT C (center disk only)'),
+                   (660, '|C - R| x4 (model residual)')]:
+        cv2.putText(canvas, txt, (x, 405), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
+                    (0, 255, 255), 1, cv2.LINE_AA)
+    # 5-frame history strip (also center-disk-only grayscale)
+    hist = list(bobber.patch_history)[-5:]
+    cv2.putText(canvas, 'HISTORY (last 5 frames, oldest -> newest, center disk only)',
+                (20, 445), cv2.FONT_HERSHEY_SIMPLEX, 0.58, (0, 255, 255), 1, cv2.LINE_AA)
+    for k, hp in enumerate(hist):
+        hg = cv2.cvtColor(hp, cv2.COLOR_BGR2GRAY)
+        hm = np.where(disk, hg, 0).astype(np.uint8)
+        thumb = cv2.resize(hm, (118, 118), interpolation=cv2.INTER_NEAREST)
+        bgr = cv2.cvtColor(thumb, cv2.COLOR_GRAY2BGR)
+        x = 20 + k * 128
+        canvas[465:583, x:x + 118] = bgr
+        color = (0, 255, 255) if k == len(hist) - 1 else (140, 140, 140)
+        cv2.rectangle(canvas, (x, 465), (x + 117, 582), color, 2 if k == len(hist) - 1 else 1)
+        cv2.putText(canvas, ('t' if k == len(hist) - 1 else 't-%d' % (len(hist) - 1 - k)),
+                    (x + 4, 482), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1, cv2.LINE_AA)
+    # metrics panel
+    st = bobber.last_model_stats
+    base = bobber.last_model_base
+    prob = bobber.last_model_prob
+    tx = bobber.last_model_tex
+    lines = []
+    if prob is not None:
+        lines.append('PROB = %.3f' % prob)
+    if tx is not None:
+        lines.append('TX   = %.3f' % tx)
+    lines.append('HOLD = %.2fs  active=%s' % (
+        bobber.last_model_hold, 'YES' if bobber.last_model_active else 'no'))
+    if st is not None and base is not None:
+        def rr(i, j):
+            return st[i] / max(0.25, base[j])
+        lines += [
+            'wd_ratio  = %.2f' % rr(0, 0),
+            'peak_ratio= %.2f' % rr(2, 2),
+            'center lap : %.1f / %.1f = %.2f' % (st[4], base[3], rr(4, 3)),
+            'center grad: %.1f / %.1f = %.2f' % (st[5], base[4], rr(5, 4)),
+            'center std : %.1f / %.1f = %.2f' % (st[6], base[5], rr(6, 5)),
+            'center mean: %.1f / %.1f' % (st[7], base[6]),
+        ]
+    y = 120
+    for ln in lines:
+        cv2.putText(canvas, ln, (1000, y), cv2.FONT_HERSHEY_SIMPLEX, 0.58,
+                    (230, 230, 230), 1, cv2.LINE_AA)
+        y += 30
+    # prob / tx bars
+    if prob is not None:
+        cv2.putText(canvas, 'prob %.2f (>=0.55)' % prob, (1000, y + 10),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
+        cv2.rectangle(canvas, (1000, y + 18), (1240, y + 32), (90, 90, 90), 1)
+        cv2.rectangle(canvas, (1000, y + 18),
+                      (1000 + int(240 * max(0.0, min(1.0, prob))), y + 32),
+                      (0, 0, 255) if prob >= 0.55 else (0, 200, 255), -1)
+        y += 52
+    if tx is not None:
+        cv2.putText(canvas, 'tx %.2f (<0.72 / <0.58)' % tx, (1000, y + 10),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
+        cv2.rectangle(canvas, (1000, y + 18), (1240, y + 32), (90, 90, 90), 1)
+        cv2.rectangle(canvas, (1000, y + 18),
+                      (1000 + int(240 * min(1.0, max(0.0, tx) / 1.5)), y + 32),
+                      (255, 0, 0) if tx < 0.70 else (0, 200, 255), -1)
+    return canvas
+
+
 def annotate(frame, res, extra_text=''):
     img = frame.copy()
     p = res['prompts']
@@ -212,20 +467,20 @@ def annotate(frame, res, extra_text=''):
 def offline_analyze(path, template_dir, ui_scale):
     frame = cv2.imread(path, cv2.IMREAD_COLOR)
     if frame is None:
-        print('无法读取图片:', path)
+        print('无法读取图片:', _display_path(path))
         return 2
     v = Vision(template_dir)
     scales = scale_candidates(frame.shape[0], ui_scale)
     res = v.analyze(frame, scales)
     p = res['prompts']
-    print('图片:', path, frame.shape)
+    print('图片:', _display_path(path), frame.shape)
     print('  cast prompt: score=%.3f hit=%s' % (p['cast_score'], p['cast']))
     print('  reel prompt: score=%.3f hit=%s' % (p['reel_score'], p['reel']))
     print('  dial:', res['dial'])
     print('  fish:', res['fish'])
     out = os.path.splitext(path)[0] + '_annotated.png'
     cv2.imwrite(out, annotate(frame, res, 'offline'))
-    print('  标注图已保存:', out)
+    print('  标注图已保存:', _display_path(out))
     return 0
 
 
@@ -234,19 +489,30 @@ def main():
     ap.add_argument('--dry-run', action='store_true', help='只识别并打印状态，不发送键鼠输入')
     ap.add_argument('--debug', action='store_true', help='状态变化/定时保存标注截图到 debug_out/')
     ap.add_argument('--fps', type=float, default=30.0, help='循环频率上限，默认 30（小游戏内实际约 20）')
+    ap.add_argument('--record-video', default='',
+                    help='把带检测指数叠加的完整钓鱼过程录成 mp4（如 fishing_analysis.mp4）')
+    ap.add_argument('--record-model-view', default='',
+                    help='只录模型看到的灰度中心小块/5帧历史/指数，输出 mp4（如 model_view.mp4）')
+    ap.add_argument('--record-fps', type=float, default=15.0, help='录像帧率（默认 15）')
+    ap.add_argument('--record-max-seconds', type=float, default=0.0,
+                    help='录像最长秒数，0=不限（配合 --record-stop-cycle 使用）')
+    ap.add_argument('--record-stop-cycle', action='store_true',
+                    help='录完一次完整流程（抛竿→咬钩→小游戏→回到等待）后自动退出')
+    ap.add_argument('--record-cycles', type=int, default=0,
+                    help='连续录制 N 次完整钓鱼流程后自动退出（0=不限）')
+    ap.add_argument('--record-log', default='',
+                    help='逐帧记录所有检测指数的 CSV 文件路径（可与录像同时使用）')
     ap.add_argument('--mouse-speed', type=float, default=1500.0,
                     help='小游戏内相对鼠标移动速度（像素/秒，沿圆心→鱼方向持续移动）。'
                          '速度越快球/收线转盘追得越急；默认 1500，可加到 2500~4000')
     ap.add_argument('--lead', type=float, default=0.06,
                     help='提前量(秒)：按鱼的角速度预测前方角度，默认 0.06')
-    ap.add_argument('--pointer-gain', type=float, default=1.5,
-                    help='闭合跟球：每 1 个圆盘像素位移对应的相对鼠标增量（默认 1.5；'
-                         '球跟不上/偏慢可加到 2.2~3.0，过冲抖动可减到 1.0~1.2）')
-    ap.add_argument('--pointer-max-step', type=float, default=600.0,
-                    help='单帧相对鼠标最大增量（像素），默认 600')
-    ap.add_argument('--aim-radius', type=float, default=0.68,
-                    help='鼠标目标点离圆盘中心的半径比例（在 0.25R 内圈与 0.84R 中圈之间；'
-                         '越靠外转得越快，太靠外会失速，默认 0.68）')
+    ap.add_argument('--pointer-gain', type=float, default=0.55,
+                    help='闭合跟球增益；默认 0.55（小步平滑，避免光标大幅跳动/过冲）')
+    ap.add_argument('--pointer-max-step', type=float, default=100.0,
+                    help='单帧相对鼠标最大增量（像素），默认 100（保持精度）')
+    ap.add_argument('--aim-radius', type=float, default=0.60,
+                    help='鼠标目标点离圆盘中心的固定安全半径比例，默认 0.60（避免内外死区）')
     ap.add_argument('--ui-scale', type=float, default=1.0,
                     help='提示文字缩放修正（默认按 高度/1440 自动换算；识别不到时可试 0.9~1.1）')
     ap.add_argument('--prompt-threshold', type=float, default=0.78, help='按钮提示模板匹配阈值')
@@ -257,7 +523,19 @@ def main():
     ap.add_argument('--bobber-roi', default='auto',
                     help='浮漂搜索区域：默认 auto = 根据抛竿前学到的鱼饵位置/视角自动选固定落水区；'
                          '也可手动写 x0,y0,x1,y1（画面比例）')
+    ap.add_argument('--bite-model', default='auto',
+                    help='参考水面小咬钩模型路径；默认 auto = ml/weights/bite_model.npz，'
+                         '不存在则自动回退到规则判定')
+    ap.add_argument('--no-bite-model', action='store_true',
+                    help='禁用小咬钩模型，仅使用水面参照规则判定')
     ap.add_argument('--no-auto-cast', action='store_true', help='只做提竿/控盘，不自动按 E 抛竿')
+    ap.add_argument('--bait-mode', choices=('standard', 'auto'), default='standard',
+                    help='鱼饵不足时的处理：standard=标准钓鱼，没饵就停止自动钓鱼（默认）；'
+                         'auto=自动切换鱼饵继续钓')
+    ap.add_argument('--bait-order', default='all',
+                    help='auto 模式使用的鱼饵顺序：all=普通→改良→卓越依次尝试；'
+                         '也可写逗号列表，如 improved 或 improved,superb（支持 common/普通、'
+                         'improved/改良、superb/卓越）')
     ap.add_argument('--cast-cooldown', type=float, default=2.8, help='两次抛竿按键最小间隔秒')
     ap.add_argument('--hook-cooldown', type=float, default=0.75, help='两次提竿按键最小间隔秒')
     ap.add_argument('--self-test', action='store_true', help='用内置合成样本自检视觉算法')
@@ -280,9 +558,65 @@ def main():
     v = Vision(template_dir)
     v.PROMPT_THRESHOLD = args.prompt_threshold
     bobber = BobberTracker()
+    if args.no_bite_model:
+        print(' 咬钩小模型: 已禁用，使用水面参照规则判定')
+    else:
+        model_path = args.bite_model
+        if model_path.strip().lower() in ('', 'auto'):
+            model_path = os.path.join(BASE_DIR, 'ml', 'weights', 'bite_model.npz')
+        if os.path.isfile(model_path) and bobber.load_bite_model(model_path):
+            print(' 咬钩小模型: 已加载 (%s)' % _display_path(model_path))
+        else:
+            print(' 咬钩小模型: 未找到/加载失败 (%s)，使用规则回退' % _display_path(model_path))
     mouse_driver = MouseDriver()
     mouse_driver.start()
-    cap = WindowCapture(hwnd)
+    cap = AsyncCapture(hwnd)
+    cap.start()
+    cap_seq = 0
+    last_prompts = None
+    record_writer = None
+    model_view_writer = None
+    record_last_t = 0.0
+    record_started = 0.0
+    record_minigame_seen = False
+    record_minigame_end = 0.0
+    record_stop_flag = False
+    record_cycles_done = 0
+    record_log_fh = None
+    if args.record_log:
+        lp = os.path.abspath(args.record_log)
+        ld = os.path.dirname(lp)
+        if ld:
+            os.makedirs(ld, exist_ok=True)
+        record_log_fh = open(lp, 'w', encoding='utf-8', buffering=1)
+        record_log_fh.write('time,state,frame,bait,locked,lock_x,lock_y,color,corr,'
+                            'water_diff,water_corr,color_diff,prob,tx,hold,bite,'
+                            'dial_ok,fish_ang,fish_p,ball_ang,ball_r\n')
+        print('指数日志输出:', _display_path(lp))
+    if args.record_model_view:
+        mvp = os.path.abspath(args.record_model_view)
+        md = os.path.dirname(mvp)
+        if md:
+            os.makedirs(md, exist_ok=True)
+        model_view_writer = cv2.VideoWriter(
+            mvp, cv2.VideoWriter_fourcc(*'mp4v'),
+            max(1.0, float(args.record_fps)), (1280, 720))
+        if not model_view_writer.isOpened():
+            print('无法创建模型视野录像:', _display_path(mvp))
+            return 2
+        print('模型视野录像输出:', _display_path(mvp))
+    if args.record_video:
+        rp = os.path.abspath(args.record_video)
+        rd = os.path.dirname(rp)
+        if rd:
+            os.makedirs(rd, exist_ok=True)
+        record_writer = cv2.VideoWriter(
+            rp, cv2.VideoWriter_fourcc(*'mp4v'),
+            max(1.0, float(args.record_fps)), (1280, 720))
+        if not record_writer.isOpened():
+            print('无法创建录像文件:', _display_path(rp))
+            return 2
+        print('录像输出:', _display_path(rp))
     debug_dir = os.path.join(BASE_DIR, 'debug_out')
     if args.debug:
         os.makedirs(debug_dir, exist_ok=True)
@@ -294,6 +628,31 @@ def main():
     except ValueError as ex:
         print('热键格式错误:', ex)
         return 2
+    # Parse bait options
+    BAIT_NAMES = ('common', 'improved', 'superb')
+    BAIT_LABEL = {'common': '普通鱼饵', 'improved': '改良鱼饵', 'superb': '卓越鱼饵'}
+    _bait_alias = {
+        'common': 'common', '普通': 'common', '普通鱼饵': 'common', '0': 'common',
+        'improved': 'improved', '改良': 'improved', '改良鱼饵': 'improved', '1': 'improved',
+        'superb': 'superb', '卓越': 'superb', '卓越鱼饵': 'superb', '2': 'superb',
+    }
+    bait_order_arg = (args.bait_order or 'all').strip().lower()
+    bait_order_explicit = None
+    if bait_order_arg not in ('', 'all'):
+        bait_order_explicit = []
+        for tok in args.bait_order.replace('，', ',').split(','):
+            t = tok.strip().lower()
+            if not t:
+                continue
+            if t not in _bait_alias:
+                print('--bait-order 无法识别的鱼饵: %s（可用 common/improved/superb、普通/改良/卓越 或 all）' % tok)
+                return 2
+            nm = _bait_alias[t]
+            if nm not in bait_order_explicit:
+                bait_order_explicit.append(nm)
+        if not bait_order_explicit:
+            bait_order_explicit = None
+
     if args.bobber_roi.strip().lower() == 'auto':
         bobber.auto_roi = True
     else:
@@ -335,12 +694,28 @@ def main():
     lure_learned = False
     last_lure_learn = 0.0
     lure_attempts = 0
+    # bait management state
+    bait_halted = False
+    bait_exhausted = set()
+    bait_last_name = None
+    bait_msg_active = False
+    last_bait_msg_time = 0.0
+    bait_switch_target = None
+    bait_switch_deadline = 0.0
+    bait_switch_next_press = 0.0
+    last_bait_log_time = 0.0
+    bite_time = 0.0
+    bite_presses = 0
+    bait_cast_ready_at = 0.0
     frame_no = 0
+    rot_held = set()
+    last_fish_p = None
+    ball_missing_streak = 0
 
     print('=' * 60)
-    print(' Fallout 76 自动钓鱼  |  窗口句柄:', hwnd)
+    print(' Fallout 76 自动钓鱼')
     cw, ch, sx, sy = get_client_geometry(hwnd)
-    print(' 客户区: %dx%d @ (%d,%d)' % (cw, ch, sx, sy))
+    print(' 客户区: %dx%d' % (cw, ch))
     if hk_start is not None:
         print(' %s = 钓鱼功能开/关    %s = 退出    %s = 保存截图' % (
             args.toggle_key.upper(), args.quit_key.upper(), args.shot_key.upper()))
@@ -349,6 +724,12 @@ def main():
             args.quit_key.upper(), args.shot_key.upper()))
     print(' 逻辑: 未检测到 "E) 抛竿 / E) 开始卷线" 时完全待机(IDLE)，不碰鼠标；')
     print('       检测到钓鱼提示后才接管（抛竿 → 等浮漂下沉咬钩 → 小游戏跟球）。')
+    if args.bait_mode == 'auto':
+        print(' 鱼饵模式: 自动切换（顺序: %s）' % (
+            '全部(普通→改良→卓越)' if bait_order_explicit is None else
+            ' → '.join(BAIT_LABEL[b] for b in bait_order_explicit)))
+    else:
+        print(' 鱼饵模式: 标准（鱼饵数量不足时停止自动钓鱼）')
     print('=' * 60)
 
     try:
@@ -381,7 +762,12 @@ def main():
                 continue
 
             try:
-                frame = cap.capture()
+                frame, cap_seq, cap_err = cap.latest(cap_seq, timeout=0.5)
+                if frame is None:
+                    if cap_err is not None and armed:
+                        print('截图失败（游戏最小化？）:', cap_err)
+                        time.sleep(0.5)
+                    continue
             except Exception as ex:
                 if armed:
                     print('截图失败（游戏最小化？）:', ex)
@@ -392,7 +778,7 @@ def main():
                 os.makedirs(debug_dir, exist_ok=True)
                 fn = os.path.join(debug_dir, time.strftime('manual_%Y%m%d_%H%M%S.png'))
                 cv2.imwrite(fn, frame)
-                print('%s：截图已保存 %s' % (args.shot_key.upper(), fn))
+                print('%s：截图已保存 %s' % (args.shot_key.upper(), _display_path(fn)))
 
             if not armed:
                 time.sleep(0.05)
@@ -427,7 +813,18 @@ def main():
                 if dial is not None:
                     ball = v.find_ball(frame, dial['cx'], dial['cy'], dial['r'])
             if dial is None:
-                prompts = v.detect_prompts(frame, scales)
+                # In BOBBERING the HUD is stable for seconds; checking prompt
+                # templates every other frame halves that cost while still
+                # noticing line-end/minigame transitions quickly.
+                skip_prompt = (state == 'BOBBERING' and (frame_no & 1) == 1 and
+                               last_prompts is not None and
+                               time.time() - bite_time > 0.5 and
+                               not shot_manual)
+                if skip_prompt:
+                    prompts = last_prompts
+                else:
+                    prompts = v.detect_prompts(frame, scales)
+                    last_prompts = prompts
                 fishing_prompt = prompts['cast'] or prompts['reel']
                 if fishing_prompt:
                     cached_dial = None
@@ -480,8 +877,18 @@ def main():
                 new_state = 'IDLE'
 
             if new_state != state:
+                if state == 'WAITING' and new_state != 'WAITING':
+                    # cast likely succeeded -> this bait still has stock
+                    if bait_last_name:
+                        bait_exhausted.discard(bait_last_name)
+                    bait_switch_target = None
+                if new_state == 'WAITING' and state != 'WAITING':
+                    # new cast cycle: pre-cast water reference must be re-learned
+                    bobber.clear_water_reference()
                 if new_state == 'BOBBERING' or state == 'BOBBERING':
                     bobber.reset()
+                    bite_presses = 0
+                    bite_time = 0.0
                 if new_state == 'WAITING' and state != 'WAITING':
                     # before each cast: learn the lure hanging on the rod
                     # (drop stale appearance from a previous cast / camera view)
@@ -500,6 +907,8 @@ def main():
                     ball_seen = False
                     ball_init_sent = False
                     last_ball_pos = None
+                    last_fish_p = None
+                    ball_missing_streak = 0
                     minigame_started = now
                 state = new_state
                 last_state_change = now
@@ -523,29 +932,41 @@ def main():
                     ball_seen = True
                     last_ball_pos = (ball['x'], ball['y'])
                 if fish is not None and dial is not None and last_fish_angle is not None and not args.dry_run:
-                    # Closed-loop pointer tracking: the game turns RELATIVE mouse
-                    # deltas into pointer-ball movement inside the dial starting from
-                    # the centre.  Detect where the ball actually is and send the
-                    # vector delta straight to the fish icon (with a small angular
-                    # lead), so big angle changes rotate immediately instead of
-                    # crawling around the rim.
+                    # Low-gain closed-loop mouse tracking on the center->fish
+                    # line at a fixed safe middle radius.  Low gain + small
+                    # per-frame step avoids overshoot and cursor wind-up; the
+                    # fixed radius avoids the game's centre/outer-edge dead
+                    # zones where the in-game cursor loses speed or reverses.
                     cx_, cy_, r_ = dial['cx'], dial['cy'], dial['r']
                     ta = math.radians(last_fish_angle + fish_ang_vel * args.lead)
-                    tr = min(max(fish['radius'], 0.22 * r_), 0.86 * r_)
+                    tr = args.aim_radius * r_
                     tx_ = cx_ + tr * math.cos(ta)
                     ty_ = cy_ + tr * math.sin(ta)
+                    prog_drop = False
+                    if fish is not None:
+                        cp = float(fish.get('progress', 0.0))
+                        if last_fish_p is not None and cp < last_fish_p - 0.005:
+                            prog_drop = True
+                        last_fish_p = cp
                     if ball is not None:
                         bx_, by_ = ball['x'], ball['y']
                         do_move = True
+                        ball_missing_streak = 0
                     elif not ball_seen and not ball_init_sent:
-                        # pointer starts at the dial centre (hidden under the pivot):
-                        # send one decisive shove straight to the fish icon
                         bx_, by_ = cx_, cy_
                         do_move = True
                         ball_init_sent = True
+                    elif last_ball_pos is not None and (prog_drop or ball_missing_streak >= 2):
+                        # Ball hidden (overlapped/occluded) AND fishing progress
+                        # is not advancing: keep gently steering from its last
+                        # known position instead of freezing.
+                        bx_, by_ = last_ball_pos
+                        do_move = True
+                        ball_missing_streak += 1
                     else:
-                        # ball not visible: usually it overlaps the fish icon (aligned)
                         do_move = False
+                        if ball is None:
+                            ball_missing_streak += 1
                     if do_move:
                         ddx = tx_ - bx_
                         ddy = ty_ - by_
@@ -570,38 +991,152 @@ def main():
                 binfo = bobber.update(frame, now)
                 if binfo.get('bite') and now - last_hook >= args.hook_cooldown:
                     last_hook = now
-                    print('[%.2f] 检测到浮漂下沉（咬钩）→ 按 E 提竿' % now)
+                    bite_time = now
+                    bite_presses = 1
+                    print('[%.2f] 检测到浮漂持续完整消失（咬钩 %.2fs, prob=%s, tx=%s）→ 按 E 提竿' % (
+                        now, binfo.get('hold', 0.0),
+                        ('%.2f' % binfo['prob']) if binfo.get('prob') is not None else '-',
+                        ('%.2f' % binfo['tex_avg']) if binfo.get('tex_avg') is not None else '-'))
+                    if not args.dry_run:
+                        tap_key('E')
+                elif (bobber.triggered and bite_presses < 2 and
+                      0.70 < now - bite_time < 1.35):
+                    # First E did not turn into MINIGAME (press missed/late);
+                    # retry once while the bite window may still be open.
+                    bite_presses += 1
+                    last_hook = now
+                    print('[%.2f] 提竿后未进入小游戏，补按一次 E' % now)
                     if not args.dry_run:
                         tap_key('E')
             elif state == 'WAITING':
-                # Learn the lure/bobber appearance while it hangs on the rod.
-                # Re-learn every 1.5s in case the player switches camera (V) or
-                # the lighting changes.  This is the colour/shape reference used
-                # after casting to pick the real bobber in water.
-                if (not lure_learned) or (now - last_lure_learn > 1.5):
-                    last_lure_learn = now
-                    ok_learn = bobber.learn_appearance(frame)
-                    if ok_learn:
-                        lure_learned = True
-                        la = bobber.appearance
-                        print('[%.2f] 抛竿前已识别鱼饵外观: 归一化位置(%.3f,%.3f) 尺寸%dx%dpx 彩度%.1f' % (
-                            now, la['x'] / frame.shape[1], la['y'] / frame.shape[0],
-                            la['w'], la['h'], la['chroma']))
-                        if args.debug:
-                            os.makedirs(debug_dir, exist_ok=True)
-                            cv2.imwrite(os.path.join(debug_dir, 'lure_appearance.png'),
-                                        cv2.resize(la['patch'], None, fx=4, fy=4,
-                                                   interpolation=cv2.INTER_NEAREST))
+                if bait_halted:
+                    mouse_driver.set_target(False)
+                else:
+                    # --- bait recognition & "not enough bait" handling ---
+                    bd = v.detect_bait(frame, scales)
+                    if bd['name'] is not None:
+                        if bd['name'] != bait_last_name and now - last_bait_log_time > 0.8:
+                            print('[%.2f] 当前鱼饵: %s (匹配 %.2f)' % (
+                                now, BAIT_LABEL[bd['name']], bd['score']))
+                            last_bait_log_time = now
+                        bait_last_name = bd['name']
+                    cur_bait = bd['name'] or bait_last_name
+                    msg_hit, msg_score, _ = v.detect_no_bait_message(frame, scales)
+                    if msg_hit:
+                        last_bait_msg_time = now
+
+                    if msg_hit and not bait_msg_active:
+                        bait_msg_active = True
+                        if cur_bait:
+                            bait_exhausted.add(cur_bait)
+                        print('[%.2f] 检测到提示: 此鱼饵数量不足。' % now)
+                        if args.bait_mode == 'standard':
+                            bait_halted = True
+                            mouse_driver.set_target(False)
+                            print('  → 标准模式: 已停止自动钓鱼（补充鱼饵后请重启脚本）')
+                        else:
+                            if bait_order_explicit is not None:
+                                candidates = list(bait_order_explicit)
+                            else:
+                                start_idx = (BAIT_NAMES.index(cur_bait) + 1) % 3 if cur_bait in BAIT_NAMES else 0
+                                candidates = [BAIT_NAMES[(start_idx + k) % 3] for k in range(3)]
+                            target = next((b for b in candidates if b not in bait_exhausted), None)
+                            if target is None:
+                                bait_halted = True
+                                mouse_driver.set_target(False)
+                                print('  → 所有配置的鱼饵均数量不足，已停止自动钓鱼')
+                            elif cur_bait == target:
+                                print('  → 当前已是目标鱼饵但数量不足，停止自动钓鱼')
+                                bait_halted = True
+                                mouse_driver.set_target(False)
+                            else:
+                                bait_switch_target = target
+                                bait_switch_deadline = now + 2.6
+                                bait_switch_next_press = now + 0.35
+                                bobber.appearance = None
+                                if bobber.auto_roi:
+                                    bobber.roi = (0.06, 0.56, 0.99, 0.88)
+                                lure_learned = False
+                                lure_attempts = 0
+                                last_lure_learn = 0.0
+                                print('  → 自动切换鱼饵到: %s' % BAIT_LABEL[target])
+                    elif bait_msg_active and (now - last_bait_msg_time > 0.25):
+                        bait_msg_active = False
+
+                    if bait_halted:
+                        mouse_driver.set_target(False)
+                    elif bait_switch_target is not None:
+                        # switching bait: press D until the detected name matches
+                        # (A/D still works while the warning message is on screen;
+                        # we only delay the next cast until the popup fades).
+                        if cur_bait == bait_switch_target:
+                            print('[%.2f] 已切换到鱼饵: %s' % (now, BAIT_LABEL[bait_switch_target]))
+                            bait_switch_target = None
+                            bobber.appearance = None
+                            bobber.clear_water_reference()
+                            lure_learned = False
+                            lure_attempts = 0
+                            last_lure_learn = 0.0
+                            last_cast = 0.0
+                            bait_cast_ready_at = now + 0.6
+                        elif now >= bait_switch_deadline:
+                            print('[%.2f] 切换鱼饵超时（当前: %s），继续尝试' % (
+                                now, BAIT_LABEL.get(cur_bait, '未知')))
+                            bait_switch_target = None
+                            bobber.appearance = None
+                            bobber.clear_water_reference()
+                            lure_learned = False
+                            lure_attempts = 0
+                            last_lure_learn = 0.0
+                            last_cast = 0.0
+                            bait_cast_ready_at = now + 0.6
+                        elif now >= bait_switch_next_press:
+                            if not args.dry_run:
+                                tap_key('D')
+                            bait_switch_next_press = now + 0.45
+                    elif msg_hit or bait_msg_active:
+                        # popup still visible; wait for it to fade before casting
+                        pass
                     else:
-                        lure_attempts += 1
-                can_cast = lure_learned or lure_attempts >= 3 or (now - last_state_change > 1.5)
-                if args.no_auto_cast:
-                    pass
-                elif can_cast and now - last_cast >= args.cast_cooldown:
-                    last_cast = now
-                    print('[%.2f] 检测到抛竿提示 → 按 E 抛竿' % now)
-                    if not args.dry_run:
-                        tap_key('E')
+                        # Collect clean pre-cast water frames: this is the
+                        # reference for "bobber fully under water" detection.
+                        bobber.add_precast_frame(frame)
+                        # Learn the lure/bobber appearance while it hangs on the rod.
+                        # Re-learn every 1.5s in case the player switches camera (V) or
+                        # the lighting changes.  This is the colour/shape reference used
+                        # after casting to pick the real bobber in water.
+                        if (not lure_learned) or (now - last_lure_learn > 1.5):
+                            last_lure_learn = now
+                            ok_learn = bobber.learn_appearance(frame)
+                            if ok_learn:
+                                lure_learned = True
+                                la = bobber.appearance
+                                print('[%.2f] 抛竿前已识别鱼饵外观: 归一化位置(%.3f,%.3f) 尺寸%dx%dpx 彩度%.1f' % (
+                                    now, la['x'] / frame.shape[1], la['y'] / frame.shape[0],
+                                    la['w'], la['h'], la['chroma']))
+                                if args.debug:
+                                    os.makedirs(debug_dir, exist_ok=True)
+                                    cv2.imwrite(os.path.join(debug_dir, 'lure_appearance.png'),
+                                                cv2.resize(la['patch'], None, fx=4, fy=4,
+                                                           interpolation=cv2.INTER_NEAREST))
+                            else:
+                                lure_attempts += 1
+                        # Water reference is mandatory: it is the "bobber fully
+                        # under water" baseline for this cast.
+                        precast_ready = bobber.water_ref is not None
+                        can_cast = precast_ready and (
+                            lure_learned or lure_attempts >= 3 or
+                            (now - last_state_change > 1.5))
+                        if args.no_auto_cast:
+                            pass
+                        elif (can_cast and now >= bait_cast_ready_at and
+                              now - last_cast >= args.cast_cooldown):
+                            last_cast = now
+                            print('[%.2f] 检测到抛竿提示 → 按 E 抛竿（已记录抛竿前水面参照）' % now
+                                  if bobber.water_ref is not None else
+                                  '[%.2f] 检测到抛竿提示 → 按 E 抛竿' % now)
+                            if not args.dry_run:
+                                tap_key('E')
             elif state == 'OTHER':
                 if state_before == 'MINIGAME':
                     # dial just disappeared -> reward / failure screen
@@ -628,7 +1163,16 @@ def main():
                 extra = ''
                 if binfo is not None:
                     extra = ' bob=%s' % (
-                        ('locked count=%d miss=%s' % (binfo.get('count', 0), binfo.get('miss_frames', 0)))
+                        ('locked(%.0f,%.0f) color=%d corr=%.2f wd=%s wc=%s de=%s prob=%s tx=%s%s miss=%s' % (
+                            binfo.get('x', 0), binfo.get('y', 0),
+                            binfo.get('count', 0), binfo.get('corr', 0.0),
+                            ('%.2f' % binfo['water_diff']) if binfo.get('water_diff') is not None else '-',
+                            ('%.2f' % binfo['water_corr']) if binfo.get('water_corr') is not None else '-',
+                            ('%.2f' % binfo['color_diff']) if binfo.get('color_diff') is not None else '-',
+                            ('%.2f' % binfo['prob']) if binfo.get('prob') is not None else '-',
+                            ('%.2f' % binfo['tex_avg']) if binfo.get('tex_avg') is not None else '-',
+                            '*' if binfo.get('model_hit') else '',
+                            binfo.get('miss_frames', 0)))
                         if binfo.get('state') == 'locked' else
                         ('searching hits=%s' % binfo.get('hits', 0) if binfo.get('state') == 'searching'
                          else binfo.get('state')))
@@ -641,6 +1185,66 @@ def main():
                     ('ang=%.1f p=%.2f' % (f['angle_deg'], f['progress'])) if f else '-',
                     extra, fg))
                 last_log_time = now
+            if record_log_fh is not None:
+                dlog = dial or {}
+                flog = fish or {}
+                blog = ball or {}
+                record_log_fh.write(','.join(str(v) for v in [
+                    '%.3f' % now, state, frame_no, bait_last_name or '',
+                    int(binfo is not None and binfo.get('state') == 'locked'),
+                    int(binfo.get('x', -1)) if binfo else -1,
+                    int(binfo.get('y', -1)) if binfo else -1,
+                    binfo.get('count', -1) if binfo else -1,
+                    '%.4f' % binfo.get('corr', 0.0) if binfo else '',
+                    '%.4f' % binfo['water_diff'] if binfo and binfo.get('water_diff') is not None else '',
+                    '%.4f' % binfo['water_corr'] if binfo and binfo.get('water_corr') is not None else '',
+                    '%.4f' % binfo['color_diff'] if binfo and binfo.get('color_diff') is not None else '',
+                    '%.4f' % binfo['prob'] if binfo and binfo.get('prob') is not None else '',
+                    '%.4f' % binfo['tex_avg'] if binfo and binfo.get('tex_avg') is not None else '',
+                    '%.3f' % binfo.get('hold', 0.0) if binfo else '',
+                    int(bool(binfo.get('bite'))) if binfo else 0,
+                    int(dial is not None),
+                    '%.1f' % flog.get('angle_deg', -1) if flog else '',
+                    '%.3f' % flog.get('progress', -1) if flog else '',
+                    '%.1f' % blog.get('angle_deg', -1) if blog else '',
+                    '%.3f' % (blog.get('radius', 0) / max(1.0, dlog.get('r', 1))) if blog else '',
+                ]) + '\n')
+
+            if record_writer is not None or model_view_writer is not None:
+                t_now = time.time()
+                if record_started == 0.0:
+                    record_started = t_now
+                if t_now - record_last_t >= 1.0 / max(1.0, float(args.record_fps)):
+                    if record_writer is not None:
+                        rec = _draw_record_overlay(
+                            frame, state, prompts, dial, fish, ball, binfo,
+                            bait_last_name, t_now, frame_no)
+                        record_writer.write(rec)
+                    if model_view_writer is not None:
+                        mrec = _draw_model_view(bobber, state, t_now, frame_no)
+                        model_view_writer.write(mrec)
+                    record_last_t = t_now
+                if state == 'MINIGAME':
+                    record_minigame_seen = True
+                if record_minigame_seen and state == 'WAITING':
+                    if record_minigame_end == 0.0:
+                        record_minigame_end = t_now
+                    if t_now - record_minigame_end >= 1.2:
+                        record_cycles_done += 1
+                        print('已完成钓鱼流程 %d' % record_cycles_done)
+                        record_minigame_seen = False
+                        record_minigame_end = 0.0
+                        if args.record_stop_cycle and record_cycles_done >= 1:
+                            record_stop_flag = True
+                        if args.record_cycles > 0 and record_cycles_done >= args.record_cycles:
+                            record_stop_flag = True
+                if args.record_max_seconds > 0:
+                    if t_now - record_started >= args.record_max_seconds:
+                        record_stop_flag = True
+                if record_stop_flag:
+                    print('录像完成')
+                    break
+
             if args.debug:
                 os.makedirs(debug_dir, exist_ok=True)
                 if state != state_before or now - last_debug_save > 0.4:
@@ -665,7 +1269,32 @@ def main():
             mouse_driver.join(timeout=1.0)
         except Exception:
             pass
-        cap.close()
+        if record_writer is not None:
+            try:
+                record_writer.release()
+            except Exception:
+                pass
+        if model_view_writer is not None:
+            try:
+                model_view_writer.release()
+            except Exception:
+                pass
+        if record_log_fh is not None:
+            try:
+                record_log_fh.close()
+            except Exception:
+                pass
+        for k in list(rot_held):
+            try:
+                key_up(k)
+            except Exception:
+                pass
+        rot_held.clear()
+        cap.stop()
+        try:
+            cap.join(timeout=1.0)
+        except Exception:
+            pass
     return 0
 
 
