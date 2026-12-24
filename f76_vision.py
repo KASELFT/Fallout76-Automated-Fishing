@@ -412,8 +412,11 @@ class Vision:
         mistaken for the ball when it is hidden under the fish icon.
         """
         h, w = frame.shape[:2]
-        x0 = max(0, int(cx - r * 1.05)); x1 = min(w, int(cx + r * 1.05) + 1)
-        y0 = max(0, int(cy - r * 1.05)); y1 = min(h, int(cy + r * 1.05) + 1)
+        # Ball can be pushed onto / slightly outside the outer gold ring
+        # (observed at ~1.0-1.1R); include a generous margin so it can still
+        # be reacquired and pulled back.
+        x0 = max(0, int(cx - r * 1.22)); x1 = min(w, int(cx + r * 1.22) + 1)
+        y0 = max(0, int(cy - r * 1.22)); y1 = min(h, int(cy + r * 1.22) + 1)
         if near is not None:
             pad = int(max_jump) + 45
             x0 = max(x0, int(near[0]) - pad); x1 = min(x1, int(near[0]) + pad + 1)
@@ -426,7 +429,7 @@ class Vision:
         lcx, lcy = cx - x0, cy - y0
         yy, xx = np.mgrid[0:rh, 0:rw]
         dist = np.hypot(xx - lcx, yy - lcy)
-        gm = gm & (dist < r * 1.05).astype(np.uint8)
+        gm = gm & (dist < r * 1.20).astype(np.uint8)
         k = max(3, int(round(r * 0.025)) | 1)
         op = cv2.morphologyEx(gm, cv2.MORPH_OPEN,
                               cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
@@ -448,7 +451,7 @@ class Vision:
                 continue
             px, py = float(cents[i][0]), float(cents[i][1])
             rr = math.hypot(px - lcx, py - lcy)
-            if rr < r * 0.07 or rr > r * 1.02:
+            if rr < r * 0.07 or rr > r * 1.18:
                 continue
             score = area * (0.6 + fill)
             comps.append((score, area, px, py, rr))
@@ -473,7 +476,7 @@ class Vision:
                     continue
                 px, py = float(ce2[j][0]), float(ce2[j][1])
                 rr = math.hypot(px - lcx, py - lcy)
-                if rr < r * 0.07 or rr > r * 1.02:
+                if rr < r * 0.07 or rr > r * 1.18:
                     continue
                 mdt = float(dt[lab2 == j].max())
                 if mdt < thr or mdt > 0.055 * r:

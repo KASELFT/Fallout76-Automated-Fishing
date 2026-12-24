@@ -600,25 +600,34 @@ def _draw_model_view(bobber, state, now, frame_no):
     return canvas
 
 
-def _dial_ring_coverage(frame, cx, cy, r, n=120):
-    """Quick check that the outer gold dial ring is still present."""
+def _dial_ring_coverage(frame, cx, cy, r, n=90):
+    """Quick check that the outer gold dial ring is still present.
+
+    Tolerant to slight dial centre/radius wobble (a few px) so transient HUD
+    movement never triggers a full-frame verification / state reset.
+    """
     h, w = frame.shape[:2]
     ok = 0
     valid = 0
     for i in range(n):
         a = 2.0 * math.pi * i / n
-        x = int(round(cx + r * 0.995 * math.cos(a)))
-        y = int(round(cy + r * 0.995 * math.sin(a)))
-        if x < 2 or y < 2 or x >= w - 2 or y >= h - 2:
-            continue
+        found = False
+        for rf in (0.97, 0.985, 1.0, 1.015, 1.03):
+            x = int(round(cx + r * rf * math.cos(a)))
+            y = int(round(cy + r * rf * math.sin(a)))
+            if x < 3 or y < 3 or x >= w - 3 or y >= h - 3:
+                continue
+            patch = frame[y - 3:y + 4, x - 3:x + 4]
+            b = patch[:, :, 0].astype(np.int16)
+            g = patch[:, :, 1].astype(np.int16)
+            rr = patch[:, :, 2].astype(np.int16)
+            gold = ((rr > 165) & (g > 135) & (rr >= g - 12) &
+                    ((rr - b) > 40) & ((g - b) > 22) & (b > 45))
+            if gold.any():
+                found = True
+                break
         valid += 1
-        patch = frame[y - 2:y + 3, x - 2:x + 3]
-        b = patch[:, :, 0].astype(np.int16)
-        g = patch[:, :, 1].astype(np.int16)
-        rr = patch[:, :, 2].astype(np.int16)
-        gold = ((rr > 175) & (g > 145) & (rr >= g - 8) &
-                ((rr - b) > 50) & ((g - b) > 30) & (b > 55))
-        if gold.any():
+        if found:
             ok += 1
     return ok / float(max(1, valid))
 
@@ -1214,6 +1223,7 @@ def main():
     mg_dial_miss_streak = 0
     fast_ring_miss = 0
     fast_fish_miss_since = 0.0
+    fast_verify_reason = ''
     last_trace_time = 0.0
     last_trace_state = ''
 
@@ -1358,9 +1368,11 @@ def main():
                     fast_ring_miss += 1
                 else:
                     fast_ring_miss = 0
-                if (fast_ring_miss >= 2 or
+                if (fast_ring_miss >= 4 or
                         (fast_fish_miss_since > 0.0 and
-                         now - fast_fish_miss_since > 0.40)):
+                         now - fast_fish_miss_since > 0.80)):
+                    fast_verify_reason = (
+                        'ring_miss' if fast_ring_miss >= 4 else 'fish_miss')
                     cap.set_region(None)
                     fast_rect = None
                     continue
@@ -1499,6 +1511,8 @@ def main():
             binfo = None
             trace_ctrl = {}
 
+            was_mg_recent = bool(last_minigame_seen > 0.0 and
+                                 (now - last_minigame_seen) < 1.5)
             if dial is not None and fish is not None:
                 new_state = 'MINIGAME'
                 last_minigame_seen = now
@@ -1554,37 +1568,48 @@ def main():
                     last_lure_learn = 0.0
                 if new_state == 'MINIGAME':
                     last_ctrl_time = now
-                    last_fish_angle = None
-                    prev_fish_angle = None
-                    fish_ang_vel = 0.0
-                    last_fish_angle_time = now
-                    ball_seen = False
-                    ball_init_sent = False
-                    last_ball_pos = None
-                    ball_expected = None
-                    ball_prev_pos = None
-                    ball_vel = (0.0, 0.0)
-                    ball_delta_raw = (0.0, 0.0)
-                    ball_resp = 0.22
-                    last_cmd_mag = 0.0
-                    last_cmd_vec = (0.0, 0.0)
-                    init_cmd_total = 0.0
-                    ball_resp_estimated = False
-                    track_frames = 0
-                    prev_target_pos = None
-                    prev_target_time = 0.0
-                    target_vel = (0.0, 0.0)
-                    last_fish_hint = None
-                    mg_dial_miss_streak = 0
-                    fast_ring_miss = 0
-                    fast_fish_miss_since = 0.0
-                    mouse_driver.clear_pending()
-                    last_init_shove = now
-                    last_fish_p = None
-                    ball_missing_streak = 0
-                    last_dial_verify = now
-                    mg_verify_until = 0.0
-                    minigame_started = now
+                    if not (was_mg_recent and state != 'MINIGAME'):
+                        # Only a genuinely NEW minigame resets the controller.
+                        # A brief state flicker (OTHER -> MINIGAME within 1.5s)
+                        # must keep the ball position / response calibration;
+                        # resetting here used to re-shove the ball every second
+                        # and push it onto the outer rim permanently.
+                        last_fish_angle = None
+                        prev_fish_angle = None
+                        fish_ang_vel = 0.0
+                        last_fish_angle_time = now
+                        ball_seen = False
+                        ball_init_sent = False
+                        last_ball_pos = None
+                        ball_expected = None
+                        ball_prev_pos = None
+                        ball_vel = (0.0, 0.0)
+                        ball_delta_raw = (0.0, 0.0)
+                        ball_resp = 0.22
+                        last_cmd_mag = 0.0
+                        last_cmd_vec = (0.0, 0.0)
+                        init_cmd_total = 0.0
+                        ball_resp_estimated = False
+                        track_frames = 0
+                        prev_target_pos = None
+                        prev_target_time = 0.0
+                        target_vel = (0.0, 0.0)
+                        last_fish_hint = None
+                        mg_dial_miss_streak = 0
+                        fast_ring_miss = 0
+                        fast_fish_miss_since = 0.0
+                        mouse_driver.clear_pending()
+                        last_init_shove = now
+                        last_fish_p = None
+                        ball_missing_streak = 0
+                        last_dial_verify = now
+                        mg_verify_until = 0.0
+                        minigame_started = now
+                    else:
+                        mg_dial_miss_streak = 0
+                        fast_ring_miss = 0
+                        fast_fish_miss_since = 0.0
+                        prev_target_time = now
                 state = new_state
                 last_state_change = now
             if state != 'OTHER':
@@ -1601,8 +1626,10 @@ def main():
                 r_ = float(cached_dial['r'])
                 cxf = float(cached_dial['cx'])
                 cyf = float(cached_dial['cy'])
-                rw = min(full_shape[1], int(round(r_ * 2.15)) + 24)
-                rh = min(full_shape[0], int(round(r_ * 2.15)) + 24)
+                # generous margin so a ball near/outside the outer ring stays
+                # inside the fast capture region and can be recovered
+                rw = min(full_shape[1], int(round(r_ * 2.42)) + 24)
+                rh = min(full_shape[0], int(round(r_ * 2.42)) + 24)
                 rx = max(0, min(int(round(cxf - rw / 2.0)), full_shape[1] - rw))
                 ry = max(0, min(int(round(cyf - rh / 2.0)), full_shape[0] - rh))
                 fast_rect = (rx, ry, rw, rh)
@@ -1806,6 +1833,20 @@ def main():
                                     0.85 * (1.0 - math.sqrt(min(0.32, alpha)))))
                             tvx = target_vel[0] * dtc
                             tvy = target_vel[1] * dtc
+                            # Reacquisition boost: if the ball is already on the
+                            # rim or lags the fish by >55 degrees, stop ramping,
+                            # damp less and push harder toward the target so the
+                            # error cannot accumulate/plateau.
+                            lag_deg = 0.0
+                            if ball is not None and last_fish_angle is not None:
+                                ba = math.degrees(math.atan2(ball['y'] - cy_,
+                                                             ball['x'] - cx_)) % 360.0
+                                lag_deg = abs(((ba - last_fish_angle + 180.0) % 360.0) - 180.0)
+                            recover = bool(wall_ball or lag_deg > 55.0)
+                            if recover:
+                                ramp = 1.0
+                                alpha *= 1.5
+                                beta = min(beta, 0.32)
                             # feed-forward + error correction + damping of the
                             # ball velocity RELATIVE to the moving target
                             des_x = tvx + ddx * alpha - (ball_vel[0] - tvx) * beta
@@ -1814,7 +1855,7 @@ def main():
                             # after the ramp-up this is ~2x the old speed while
                             # still well below one full diameter per frame.
                             spd_r = min(0.11, max(0.04, 4.5 * dtc))
-                            spd_r *= ramp
+                            spd_r *= ramp * (1.25 if recover else 1.0)
                             max_ball_step = max(8.0, r_ * spd_r)
                             if not ball_seen:
                                 # push ball off the centre toward the target;
@@ -1850,6 +1891,8 @@ def main():
                                 'ball_resp_estimated': ball_resp_estimated,
                                 'init_cmd_total': init_cmd_total,
                                 'ball_seen': bool(ball_seen),
+                                'lag_deg': lag_deg,
+                                'recover': recover,
                                 'ball_vel': [ball_vel[0], ball_vel[1]],
                                 'ball_delta_raw': [ball_delta_raw[0], ball_delta_raw[1]],
                                 'last_cmd_mag': last_cmd_mag,
@@ -2241,6 +2284,7 @@ def main():
                         'fast_frame': bool(is_fast_frame),
                         'capture_mode': args.capture_mode,
                         'client': list(full_shape) if full_shape else None,
+                        'fast_verify_reason': fast_verify_reason,
                         'prompts': prompts,
                         'dial': dial,
                         'fish': fish,
@@ -2250,6 +2294,7 @@ def main():
                         'ctrl': trace_ctrl,
                     }
                     trace.log(trace_row, trace_frame, shot_name)
+                    fast_verify_reason = ''
                     last_trace_time = t_tr
                     last_trace_state = state
 
