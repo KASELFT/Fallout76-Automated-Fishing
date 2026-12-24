@@ -8,6 +8,7 @@ import ctypes
 import ctypes.wintypes as wt
 import time
 import numpy as np
+import win32con
 import win32gui
 import win32ui
 import win32process
@@ -83,13 +84,16 @@ def find_game_window(title_substr: str = 'Fallout76'):
             cls = win32gui.GetClassName(h)
             title = win32gui.GetWindowText(h)
             l, t, r, b = win32gui.GetClientRect(h)
-            if r - l <= 0 or b - t <= 0:
-                return True
+            has_area = (r - l) > 100 and (b - t) > 100
+            # IMPORTANT: fullscreen games often minimize/zero their client rect
+            # when the user alt-tabs out to launch run.bat.  Keep the window even
+            # with a 0x0 client rect and let the main loop wait for foreground,
+            # instead of falsely reporting "game not found".
             if cls.lower() == 'fallout76':
-                class_hits.append(h)
+                class_hits.append((0 if has_area else 1, h))
                 return True
-            if title == title_substr and (r - l) > 100 and (b - t) > 100:
-                title_hits.append(h)
+            if title == title_substr:
+                title_hits.append((0 if has_area else 1, h))
                 return True
             _, pid = win32process.GetWindowThreadProcessId(h)
             handle = win32api.OpenProcess(0x1000, False, pid)  # QUERY_LIMITED_INFORMATION
@@ -101,7 +105,7 @@ def find_game_window(title_substr: str = 'Fallout76'):
                 except Exception:
                     pass
             if exe.endswith('\\fallout76.exe'):
-                exe_hits.append(h)
+                exe_hits.append((0 if has_area else 1, h))
         except Exception:
             pass
         return True
@@ -109,7 +113,8 @@ def find_game_window(title_substr: str = 'Fallout76'):
     win32gui.EnumWindows(cb, None)
     for group in (class_hits, title_hits, exe_hits):
         if group:
-            return group[0]
+            group.sort(key=lambda x: x[0])
+            return group[0][1]
     return 0
 
 
@@ -124,52 +129,209 @@ def is_foreground(hwnd) -> bool:
     return win32gui.GetForegroundWindow() == hwnd
 
 
-class WindowCapture:
-    """Captures the client area of a window using PrintWindow (works even when occluded)."""
+def is_fullscreen(hwnd) -> bool:
+    """True when the client area covers its monitor (borderless/fullscreen)."""
+    try:
+        cw, ch, cx, cy = get_client_geometry(hwnd)
+        mon = win32api.MonitorFromWindow(hwnd, win32con.MONITOR_DEFAULTTONEAREST)
+        info = win32api.GetMonitorInfo(mon)
+        ml, mt, mr, mb = info['Monitor']
+        return (cw >= (mr - ml) - 2 and ch >= (mb - mt) - 2 and
+                abs(cx - ml) <= 2 and abs(cy - mt) <= 2)
+    except Exception:
+        try:
+            cw, ch, cx, cy = get_client_geometry(hwnd)
+            sw = user32.GetSystemMetrics(0); sh = user32.GetSystemMetrics(1)
+            return cw >= sw - 2 and ch >= sh - 2
+        except Exception:
+            return False
 
-    def __init__(self, hwnd):
+
+class WindowCapture:
+    """Captures the game client area.
+
+    Auto mode:
+      * windowed / borderless fullscreen: desktop GDI BitBlt of the client rect
+        (fast, no flicker, no PrintWindow black-frame glitches);
+      * exclusive fullscreen (or any time the desktop BitBlt returns a black /
+        uniform frame): fall back to PrintWindow(PW_RENDERFULLCONTENT), and crop
+        the dial region from that frame for the minigame fast path.
+    """
+
+    def __init__(self, hwnd, mode='auto'):
         self.hwnd = hwnd
+        self.mode = str(mode or 'auto').lower()
         self._cache = None
+        self._pw_cache = None
+        self._screen_fail = 0
+        self._using_pw = False
+        self._warned = False
+        self._last_screen_try = 0.0
+        self._screen_ok_time = 0.0
 
     def capture(self):
+        return self.capture_region(0, 0, None, None)
+
+    @staticmethod
+    def _frame_valid(img):
+        if img is None or getattr(img, 'size', 0) == 0:
+            return False
+        try:
+            s = img[::8, ::8]
+            mean = float(s.mean())
+            mx = int(s.max())
+            if mean < 0.8 and mx < 6:
+                return False
+            if float(s.std()) < 0.12 and mean < 4.0:
+                return False
+            return True
+        except Exception:
+            return False
+
+    def _capture_screen_region(self, cw, ch, cx_screen, cy_screen,
+                               rx, ry, rw, rh):
+        key = (rw, rh)
+        if self._cache is None or self._cache[0] != key:
+            if self._cache is not None:
+                _, screen_hdc, screen_dc, mem_dc, bmp = self._cache
+                try:
+                    mem_dc.DeleteDC(); screen_dc.DeleteDC()
+                    win32gui.DeleteObject(bmp.GetHandle())
+                    win32gui.ReleaseDC(0, screen_hdc)
+                except Exception:
+                    pass
+                self._cache = None
+            screen_hdc = win32gui.GetDC(0)
+            screen_dc = win32ui.CreateDCFromHandle(screen_hdc)
+            mem_dc = screen_dc.CreateCompatibleDC()
+            bmp = win32ui.CreateBitmap()
+            bmp.CreateCompatibleBitmap(screen_dc, rw, rh)
+            mem_dc.SelectObject(bmp)
+            self._cache = (key, screen_hdc, screen_dc, mem_dc, bmp)
+        _, screen_hdc, screen_dc, mem_dc, bmp = self._cache
+        mem_dc.BitBlt((0, 0), (rw, rh), screen_dc,
+                      (cx_screen + rx, cy_screen + ry), win32con.SRCCOPY)
+        bits = bmp.GetBitmapBits(True)
+        img = np.frombuffer(bits, dtype=np.uint8).reshape(rh, rw, 4)
+        return img[:, :, :3].copy()  # BGR
+
+    def _capture_printwindow_full(self, cw, ch):
+        key = (cw, ch)
+        if self._pw_cache is None or self._pw_cache[0] != key:
+            if self._pw_cache is not None:
+                _, screen_hdc, screen_dc, mem_dc, bmp = self._pw_cache
+                try:
+                    mem_dc.DeleteDC(); screen_dc.DeleteDC()
+                    win32gui.DeleteObject(bmp.GetHandle())
+                    win32gui.ReleaseDC(0, screen_hdc)
+                except Exception:
+                    pass
+                self._pw_cache = None
+            screen_hdc = win32gui.GetDC(0)
+            screen_dc = win32ui.CreateDCFromHandle(screen_hdc)
+            mem_dc = screen_dc.CreateCompatibleDC()
+            bmp = win32ui.CreateBitmap()
+            bmp.CreateCompatibleBitmap(screen_dc, cw, ch)
+            mem_dc.SelectObject(bmp)
+            self._pw_cache = (key, screen_hdc, screen_dc, mem_dc, bmp)
+        _, screen_hdc, screen_dc, mem_dc, bmp = self._pw_cache
+        try:
+            ok = user32.PrintWindow(ctypes.c_void_p(self.hwnd),
+                                    ctypes.c_void_p(mem_dc.GetSafeHdc()),
+                                    PW_RENDERFULLCONTENT)
+        except Exception:
+            ok = 0
+        if not ok:
+            return None
+        bits = bmp.GetBitmapBits(True)
+        img = np.frombuffer(bits, dtype=np.uint8).reshape(ch, cw, 4)
+        return img[:, :, :3].copy()
+
+    def capture_region(self, rx, ry, rw, rh):
+        """Capture a client-area sub-rectangle (fast path for the dial)."""
         hwnd = self.hwnd
-        cw, ch, _, _ = get_client_geometry(hwnd)
-        wl, wt_, wr, wb = win32gui.GetWindowRect(hwnd)
-        ww, wh = wr - wl, wb - wt_
+        cw, ch, cx_screen, cy_screen = get_client_geometry(hwnd)
         if cw <= 0 or ch <= 0:
             raise RuntimeError('game window has no client area (minimized?)')
-        # offsets of client area inside the window bitmap
-        cx_screen, cy_screen = win32gui.ClientToScreen(hwnd, (0, 0))
-        off_x, off_y = cx_screen - wl, cy_screen - wt_
-        # reuse bitmap DCs when size unchanged
-        key = (ww, wh)
-        if self._cache is None or self._cache[0] != key:
-            win_dc = win32gui.GetWindowDC(hwnd)
-            src_dc = win32ui.CreateDCFromHandle(win_dc)
-            mem_dc = src_dc.CreateCompatibleDC()
-            bmp = win32ui.CreateBitmap()
-            bmp.CreateCompatibleBitmap(src_dc, ww, wh)
-            mem_dc.SelectObject(bmp)
-            self._cache = (key, win_dc, src_dc, mem_dc, bmp)
-        _, win_dc, src_dc, mem_dc, bmp = self._cache
-        ok = ctypes.windll.user32.PrintWindow(hwnd, mem_dc.GetSafeHdc(), PW_RENDERFULLCONTENT)
-        if not ok:
-            ctypes.windll.user32.PrintWindow(hwnd, mem_dc.GetSafeHdc(), 0)
-        bits = bmp.GetBitmapBits(True)
-        img = np.frombuffer(bits, dtype=np.uint8).reshape(wh, ww, 4)
-        frame = img[off_y:off_y + ch, off_x:off_x + cw, :3].copy()  # BGR
-        return frame
+        if rw is None or rh is None:
+            rx, ry, rw, rh = 0, 0, cw, ch
+        rx = max(0, min(cw - 1, int(rx)))
+        ry = max(0, min(ch - 1, int(ry)))
+        rw = max(1, min(cw - rx, int(rw)))
+        rh = max(1, min(ch - ry, int(rh)))
+
+        img = None
+        now_t = time.time()
+        try_screen = (self.mode == 'screen' or
+                      (self.mode == 'auto' and
+                       (not self._using_pw or now_t - self._last_screen_try > 1.5)))
+        if try_screen:
+            self._last_screen_try = now_t
+            img_s = self._capture_screen_region(
+                cw, ch, cx_screen, cy_screen, rx, ry, rw, rh)
+            if self._frame_valid(img_s):
+                img = img_s
+                self._screen_fail = 0
+                self._screen_ok_time = now_t
+                if self._using_pw:
+                    self._using_pw = False
+                    print('[捕获] 桌面抓屏已恢复')
+            else:
+                self._screen_fail += 1
+                if self.mode == 'screen':
+                    img = img_s
+
+        need_pw = (img is None and self.mode in ('auto', 'printwindow'))
+        if need_pw:
+            # Desktop BitBlt is black in exclusive fullscreen; try PrintWindow.
+            # Use hysteresis: never fall back on a few transient dark frames
+            # (e.g. cast fade/loading) if screen capture worked recently.
+            recent_ok = (self._screen_ok_time > 0.0 and
+                         now_t - self._screen_ok_time < 3.0)
+            need_count = 8 if self._screen_ok_time > 0.0 else 3
+            do_pw = (self.mode == 'printwindow' or self._using_pw or
+                     (not recent_ok and self._screen_fail >= need_count))
+            if do_pw:
+                full = self._capture_printwindow_full(cw, ch)
+                if self._frame_valid(full):
+                    img = full[ry:ry + rh, rx:rx + rw].copy()
+                    if not self._using_pw:
+                        self._using_pw = True
+                        self._screen_fail = 0
+                        print('[捕获] 全屏画面抓屏受限：已启用窗口内容抓取 (PrintWindow)')
+                elif self.mode == 'printwindow':
+                    raise RuntimeError('PrintWindow 抓取为黑帧（游戏可能为独占全屏）')
+        if img is None:
+            if self.mode == 'auto' and self._screen_fail >= 30 and not self._warned:
+                self._warned = True
+                print('[捕获] 画面持续为黑帧：若游戏为“独占全屏”，请改为“无边框全屏”，'
+                      '或使用 --capture-mode printwindow 重试')
+            # return the screen frame (even black) so the main loop can keep waiting
+            if self.mode in ('auto', 'screen'):
+                return self._capture_screen_region(
+                    cw, ch, cx_screen, cy_screen, rx, ry, rw, rh)
+            raise RuntimeError('无法抓取游戏画面')
+        return img
 
     def close(self):
         if self._cache:
-            _, win_dc, src_dc, mem_dc, bmp = self._cache
+            _, screen_hdc, screen_dc, mem_dc, bmp = self._cache
             try:
-                mem_dc.DeleteDC(); src_dc.DeleteDC()
+                mem_dc.DeleteDC(); screen_dc.DeleteDC()
                 win32gui.DeleteObject(bmp.GetHandle())
-                win32gui.ReleaseDC(self.hwnd, win_dc)
+                win32gui.ReleaseDC(0, screen_hdc)
             except Exception:
                 pass
             self._cache = None
+        if self._pw_cache:
+            _, screen_hdc, screen_dc, mem_dc, bmp = self._pw_cache
+            try:
+                mem_dc.DeleteDC(); screen_dc.DeleteDC()
+                win32gui.DeleteObject(bmp.GetHandle())
+                win32gui.ReleaseDC(0, screen_hdc)
+            except Exception:
+                pass
+            self._pw_cache = None
 
 
 def _send_input(inp: INPUT):

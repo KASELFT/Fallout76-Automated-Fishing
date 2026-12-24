@@ -295,15 +295,21 @@ class Vision:
         return {'cx': cx / ds, 'cy': cy / ds, 'r': rad / ds, 'score': score,
                 'rings': (outer, mid, inner)}
 
-    def find_fish(self, frame, cx, cy, r):
-        """Find the fish icon inside the dial.
+    def find_fish(self, frame, cx, cy, r, hint=None):
+        """Find the fish icon inside the dial (fast local search around hint)."""
+        res = self._find_fish_region(frame, cx, cy, r, hint)
+        if res is None and hint is not None:
+            res = self._find_fish_region(frame, cx, cy, r, None)
+        return res
 
-        Returns dict {x, y, angle_deg, radius, progress, area} in frame pixel
-        coordinates, or None if not found.
-        """
+    def _find_fish_region(self, frame, cx, cy, r, hint=None):
         h, w = frame.shape[:2]
         x0 = max(0, int(cx - r * 1.08)); x1 = min(w, int(cx + r * 1.08) + 1)
         y0 = max(0, int(cy - r * 1.08)); y1 = min(h, int(cy + r * 1.08) + 1)
+        if hint is not None:
+            pad = 95
+            x0 = max(x0, int(hint[0]) - pad); x1 = min(x1, int(hint[0]) + pad + 1)
+            y0 = max(y0, int(hint[1]) - pad); y1 = min(y1, int(hint[1]) + pad + 1)
         if x1 - x0 < 20 or y1 - y0 < 20:
             return None
         roi = frame[y0:y1, x0:x1]
@@ -311,6 +317,7 @@ class Vision:
         rh, rw = roi.shape[:2]
         yy, xx = np.mgrid[0:rh, 0:rw]
         dist = np.hypot(xx - lcx, yy - lcy)
+        gm_all = _gold_mask(roi, strict=True)
         # 1) Bright red outline of the fish icon.  Near the centre the fish's
         # pale-gold fill overlaps the pivot/ball and gold-blob detection can
         # jump to the pointer ball or a water glint; the red outline does not
@@ -339,6 +346,15 @@ class Vision:
             bh = int(rst[i, cv2.CC_STAT_HEIGHT])
             if bw / float(max(1, bh)) > 4.5 or bh / float(max(1, bw)) > 4.5:
                 continue
+            # Validate with the pale-gold fish body next to the red outline:
+            # background red scenery has no gold fill and is rejected.  This
+            # also prevents a success screen's background from looking like a
+            # still-active fish after the real icon disappears.
+            d2c = (xx - px) ** 2 + (yy - py) ** 2
+            gold_disk = (d2c <= (r * 0.20) ** 2)
+            gold_count = int(np.count_nonzero(gm_all[gold_disk]))
+            if gold_count < max(10, int(0.0018 * r * r)):
+                continue
             red_cands.append((area, px, py, rr))
         if red_cands:
             red_cands.sort(reverse=True)
@@ -349,8 +365,7 @@ class Vision:
             progress = max(0.0, min(1.0, progress))
             return {'x': gx, 'y': gy, 'angle_deg': angle, 'radius': rr,
                     'progress': progress, 'area': area}
-        gm = _gold_mask(roi, strict=True)
-        gm = gm & (dist < r * 1.02).astype(np.uint8)
+        gm = gm_all & (dist < r * 1.02).astype(np.uint8)
         k = max(3, int(round(r * 0.025)) | 1)
         op = cv2.morphologyEx(gm, cv2.MORPH_OPEN,
                               cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
@@ -385,17 +400,24 @@ class Vision:
         return {'x': gx, 'y': gy, 'angle_deg': angle, 'radius': rr,
                 'progress': progress, 'area': area}
 
-    def find_ball(self, frame, cx, cy, r):
+    def find_ball(self, frame, cx, cy, r, near=None, max_jump=110.0):
         """Find the BetterFishing mouse pointer 'ball' (Dot_mc) inside the dial.
 
         The ball is a small solid pale-gold circle (~12 px radius at R=327) while
         the pivot dot sits at the exact centre and the fish icon is much larger.
         Returns dict {x, y, angle_deg, radius, area} or None (e.g. ball is still
         at the centre overlapping the pivot, or merged with the fish when aligned).
+        `near` is the last known ball position: when supplied, candidates far
+        from it are ignored so bright-water/background gold blobs are not
+        mistaken for the ball when it is hidden under the fish icon.
         """
         h, w = frame.shape[:2]
         x0 = max(0, int(cx - r * 1.05)); x1 = min(w, int(cx + r * 1.05) + 1)
         y0 = max(0, int(cy - r * 1.05)); y1 = min(h, int(cy + r * 1.05) + 1)
+        if near is not None:
+            pad = int(max_jump) + 45
+            x0 = max(x0, int(near[0]) - pad); x1 = min(x1, int(near[0]) + pad + 1)
+            y0 = max(y0, int(near[1]) - pad); y1 = min(y1, int(near[1]) + pad + 1)
         if x1 - x0 < 20 or y1 - y0 < 20:
             return None
         roi = frame[y0:y1, x0:x1]
@@ -404,7 +426,7 @@ class Vision:
         lcx, lcy = cx - x0, cy - y0
         yy, xx = np.mgrid[0:rh, 0:rw]
         dist = np.hypot(xx - lcx, yy - lcy)
-        gm = gm & (dist < r * 1.02).astype(np.uint8)
+        gm = gm & (dist < r * 1.05).astype(np.uint8)
         k = max(3, int(round(r * 0.025)) | 1)
         op = cv2.morphologyEx(gm, cv2.MORPH_OPEN,
                               cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
@@ -417,19 +439,66 @@ class Vision:
             if area < min_area or area > max_area:
                 continue
             bw = int(stats[i, cv2.CC_STAT_WIDTH]); bh = int(stats[i, cv2.CC_STAT_HEIGHT])
-            if bw < 5 or bh < 5 or bw > r * 0.25 or bh > r * 0.25:
+            if bw < 5 or bh < 5 or bw > r * 0.18 or bh > r * 0.18:
                 continue
-            if bw / float(bh) > 2.2 or bh / float(bw) > 2.2:
+            if bw / float(bh) > 1.75 or bh / float(bw) > 1.75:
+                continue
+            fill = area / float(max(1, bw * bh))
+            if fill < 0.52:  # the ball is a solid round dot
                 continue
             px, py = float(cents[i][0]), float(cents[i][1])
             rr = math.hypot(px - lcx, py - lcy)
-            if rr < r * 0.07 or rr > r * 1.0:
+            if rr < r * 0.07 or rr > r * 1.02:
                 continue
-            comps.append((area, px, py, rr))
+            score = area * (0.6 + fill)
+            comps.append((score, area, px, py, rr))
+        if not comps:
+            # Fallback for the ball touching the gold fishing line (connected
+            # component gets merged with the thin line and rejected above).
+            # The ball is a filled disk: a distance-transform core isolates it
+            # while thin lines/rings produce no core at all.
+            dt = cv2.distanceTransform(gm, cv2.DIST_L2, 5)
+            thr = max(3.0, 0.016 * r)
+            core = (dt >= thr).astype(np.uint8)
+            n2, lab2, st2, ce2 = cv2.connectedComponentsWithStats(core, 8)
+            cmax = max(20, int(0.0020 * r * r))
+            for j in range(1, n2):
+                carea = int(st2[j, cv2.CC_STAT_AREA])
+                if carea < 4 or carea > cmax:
+                    continue
+                bw2 = int(st2[j, cv2.CC_STAT_WIDTH]); bh2 = int(st2[j, cv2.CC_STAT_HEIGHT])
+                if bw2 < 3 or bh2 < 3 or bw2 > r * 0.14 or bh2 > r * 0.14:
+                    continue
+                if bw2 / float(bh2) > 1.8 or bh2 / float(bw2) > 1.8:
+                    continue
+                px, py = float(ce2[j][0]), float(ce2[j][1])
+                rr = math.hypot(px - lcx, py - lcy)
+                if rr < r * 0.07 or rr > r * 1.02:
+                    continue
+                mdt = float(dt[lab2 == j].max())
+                if mdt < thr or mdt > 0.055 * r:
+                    continue
+                # disk-like core fill (area vs bounding box)
+                fill2 = carea / float(max(1, bw2 * bh2))
+                if fill2 < 0.45:
+                    continue
+                comps.append((carea * 3.0, carea * 3, px, py, rr))
         if not comps:
             return None
-        comps.sort(reverse=True)
-        area, px, py, rr = comps[0]
+        if near is not None:
+            close = []
+            for c in comps:
+                gx = c[2] + x0; gy = c[3] + y0
+                dist = math.hypot(gx - near[0], gy - near[1])
+                if dist <= max_jump:
+                    close.append((c[0] - 0.35 * dist, c[1], c[2], c[3], c[4], dist))
+            if not close:
+                return None
+            close.sort(reverse=True)
+            _, area, px, py, rr, _ = close[0]
+        else:
+            comps.sort(reverse=True)
+            _, area, px, py, rr = comps[0]
         gx, gy = px + x0, py + y0
         angle = math.degrees(math.atan2(py - lcy, px - lcx)) % 360.0
         return {'x': gx, 'y': gy, 'angle_deg': angle, 'radius': rr, 'area': area}
@@ -445,6 +514,13 @@ class Vision:
 
 
 class BobberTracker:
+    # Landing zones of the three BetterFishing camera views (1280x720 normalized).
+    VIEW_ZONES = {
+        'normal': (0.57, 0.68, 0.69, 0.85),   # camera behind player
+        'reverse': (0.40, 0.66, 0.56, 0.84),  # character on the right
+        'facing': (0.56, 0.48, 0.72, 0.70),   # character far left / wide view
+    }
+
     """Detect the float (bobber) after casting and notice when it goes under.
 
     Game mechanics: the 'E) 开始卷线' prompt appears as soon as the line is out and
@@ -543,6 +619,49 @@ class BobberTracker:
                                        axis=0).astype(np.uint8)
         return len(self.precast_stack)
 
+    def _classify_waiting_view(self, small):
+        """Classify the three fishing camera layouts from the character blob.
+
+        Normal: large dark character on the left half.
+        Reverse: large dark character on the right half.
+        Facing/wide: character is small/far (no large lower-half dark blob).
+        """
+        hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+        V = hsv[:, :, 2]; S = hsv[:, :, 1]
+        sh, sw = small.shape[:2]
+        m = ((V < 80) & (S < 150)).astype(np.uint8)
+        m[int(sh * 0.80):, :] = 0
+        m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+        m = cv2.dilate(m, np.ones((9, 9), np.uint8))
+        n, lab, st, ce = cv2.connectedComponentsWithStats(m, 8)
+        big = []
+        huge = False
+        for i in range(1, n):
+            area = int(st[i, cv2.CC_STAT_AREA])
+            cx = float(ce[i][0]) / sw
+            cy = float(ce[i][1]) / sh
+            top = int(st[i, cv2.CC_STAT_TOP])
+            hh = int(st[i, cv2.CC_STAT_HEIGHT])
+            ww = int(st[i, cv2.CC_STAT_WIDTH])
+            bottom = (top + hh) / float(sh)
+            if area > 160000 or ww > 0.55 * sw:
+                huge = True
+                continue
+            # Character armor spans down to near the bottom of the frame;
+            # dark trees/terrain blobs do not reach that low and are ignored.
+            if (area >= 30000 and cy >= 0.40 and hh >= 220 and
+                    bottom >= 0.72 and top < sh * 0.55):
+                big.append((area, cx))
+        if any(cx > 0.55 for _, cx in big):
+            return 'reverse'
+        if any(cx < 0.45 for _, cx in big):
+            return 'normal'
+        if huge:
+            # Dark/foggy scene where the character merged with background:
+            # ambiguous -> keep the default normal view.
+            return 'normal'
+        return 'facing'
+
     def learn_appearance(self, frame):
         """Learn the lure/bobber appearance while it hangs on the rod (WAITING).
 
@@ -557,6 +676,7 @@ class BobberTracker:
         ds = min(1.0, self.search_width / float(w))
         small = frame if ds == 1.0 else cv2.resize(frame, None, fx=ds, fy=ds, interpolation=cv2.INTER_AREA)
         sh, sw = small.shape[:2]
+        view_guess = self._classify_waiting_view(small)
         hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
         gray_s = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
         maxc = small.max(axis=2); minc = small.min(axis=2)
@@ -580,6 +700,7 @@ class BobberTracker:
         ]
         best_a = None   # normal / facing-player group
         best_b = None   # reverse-view group
+        cand_log = []
         for pol, base_mask in masks:
             # 5x5 opening removes the thin rod line so the lure is separated.
             op = cv2.morphologyEx(base_mask, cv2.MORPH_OPEN,
@@ -604,9 +725,9 @@ class BobberTracker:
                 # normal ~(0.50,0.345), reverse ~(0.60,0.34), facing-player ~(0.49,0.32).
                 # Reject unrelated dark blobs on the rod/character/trees.
                 if not any(abs(nx_ - ax) <= rx and abs(ny_ - ay) <= ry
-                           for ax, ay, rx, ry in ((0.502, 0.345, 0.060, 0.065),
-                                                  (0.600, 0.340, 0.055, 0.065),
-                                                  (0.490, 0.320, 0.065, 0.065))):
+                           for ax, ay, rx, ry in ((0.495, 0.347, 0.050, 0.045),
+                                                  (0.551, 0.350, 0.050, 0.045),
+                                                  (0.322, 0.030, 0.050, 0.050))):
                     continue
                 R = max(bw, bh)
                 ex = int(R) + 4
@@ -643,10 +764,10 @@ class BobberTracker:
                 # cannot hijack a normal-view cast; reverse view must win by a
                 # clear margin (12%).
                 prox_a = max(
-                    np.exp(-(((nx_ - ax) / 0.028) ** 2 + ((ny_ - ay) / 0.032) ** 2))
-                    for ax, ay in ((0.502, 0.345), (0.490, 0.320)))
-                prox_b = float(np.exp(-(((nx_ - 0.600) / 0.028) ** 2 +
-                                        ((ny_ - 0.340) / 0.032) ** 2)))
+                    np.exp(-(((nx_ - ax) / 0.035) ** 2 + ((ny_ - ay) / 0.028) ** 2))
+                    for ax, ay in ((0.495, 0.347), (0.322, 0.030)))
+                prox_b = float(np.exp(-(((nx_ - 0.551) / 0.035) ** 2 +
+                                        ((ny_ - 0.350) / 0.028) ** 2)))
                 base_sc = (0.16 * min(fill, 1.0) + 0.20 * comp + 0.10 * smooth +
                            0.08 * size_sc + 0.16 * color_sc + 0.20 * sat_sc)
                 cand = (pol, i, area, x, y, bw, bh, x + bw // 2, y + bh // 2,
@@ -658,6 +779,12 @@ class BobberTracker:
                 sc_b = base_sc + 0.10 * prox_b
                 if prox_b > 0.12 and (best_b is None or sc_b > best_b[0]):
                     best_b = (sc_b,) + cand
+                cand_log.append((round(float(base_sc), 3), round(float(sc_a), 3),
+                                 round(float(nx_), 3), round(float(ny_), 3),
+                                 pol, int(area), round(float(fill), 2),
+                                 round(float(sat_sc), 2), round(float(color_sc), 2),
+                                 round(float(comp), 2)))
+        self.last_lure_candidates = sorted(cand_log, reverse=True)
         if best_a is None and best_b is None:
             best = None
         elif best_a is None:
@@ -670,18 +797,24 @@ class BobberTracker:
         else:
             best = (best_b if (best_b[0] > best_a[0] * 1.20 and best_b[0] >= 0.88)
                     else best_a)
+        if view_guess == 'reverse':
+            ax, ay = 0.551, 0.350
+            landing_roi = (0.40, 0.66, 0.56, 0.84)
+            view = 'reverse'
+        elif view_guess == 'facing':
+            ax, ay = 0.322, 0.022
+            landing_roi = (0.56, 0.48, 0.72, 0.70)
+            view = 'facing'
+        else:
+            ax, ay = 0.495, 0.347
+            landing_roi = (0.58, 0.75, 0.68, 0.90)
+            view = 'normal'
+        cx_ds, cy_ds = ax * sw, ay * sh
         if best is None:
-            # Background (e.g. colourful sunset/golden water) can hide the lure
-            # from blob segmentation.  The tracker no longer uses the lure
-            # colour/histogram for bobber detection; it only needs the view ROI.
-            # Default to the normal/facing-player view and a plausible patch.
-            ax, ay = 0.502, 0.345
-            cx_ds, cy_ds = ax * sw, ay * sh
             half = 28
             xi, yi = int(cx_ds), int(cy_ds)
             patch = small[max(0, yi - half):min(sh, yi + half),
                           max(0, xi - half):min(sw, xi + half)].copy()
-            landing_roi = (0.58, 0.75, 0.68, 0.90)
             self.appearance = {
                 'x': cx_ds / ds, 'y': cy_ds / ds,
                 'w': patch.shape[1] / ds, 'h': patch.shape[0] / ds,
@@ -690,34 +823,13 @@ class BobberTracker:
                 'landing_roi': landing_roi,
                 'hist': None, 'patch': patch, 'chroma': 0.0,
                 'hist_reliable': False, 'polarity': 'fallback',
-                'fallback': True, 'scale': ds,
+                'fallback': True, 'scale': ds, 'view': view,
+                'blob_cx_ds': None, 'blob_cy_ds': None,
             }
             if self.auto_roi:
                 self.roi = landing_roi
             return True
         _, pol, i, area, x, y, bw, bh, cx, cy, base_mask, op, lab, mean_chroma = best
-        hang_x_norm = (cx / ds) / float(w)
-        hang_y_norm = (cy / ds) / float(h)
-        # Pick the fixed hanging-lure anchor belonging to the selected view.
-        # Crop a centred patch at the anchor instead of the biased blob bbox:
-        # in colourful scenes the blob centroid is pulled down/right by merged
-        # background, which corrupts both the saved appearance and its colour
-        # histogram used for water-side candidate matching.
-        if (hang_x_norm >= 0.55 and
-                abs(hang_x_norm - 0.600) < 0.018 and
-                abs(hang_y_norm - 0.340) < 0.022):
-            ax, ay = 0.600, 0.340
-            landing_roi = (0.35, 0.64, 0.58, 0.88)   # reverse view
-            view = 'reverse'
-        else:
-            # Normal view (camera behind player) is the default; the third
-            # "facing player" anchor is only slightly different and cannot be
-            # distinguished reliably in fog/bright scenes, so do not flip to it
-            # by a noisy centroid shift.
-            ax, ay = 0.502, 0.345
-            landing_roi = (0.58, 0.75, 0.68, 0.90)  # normal
-            view = 'normal'
-        cx_ds, cy_ds = ax * sw, ay * sh
         half = 28
         xi, yi = int(round(cx_ds)), int(round(cy_ds))
         patch = small[max(0, yi - half):min(sh, yi + half),
@@ -743,6 +855,7 @@ class BobberTracker:
             'polarity': pol, 'view': view,
             'fallback': False,
             'scale': ds,
+            'blob_cx_ds': float(cx), 'blob_cy_ds': float(cy),
         }
         if self.auto_roi:
             self.roi = landing_roi
@@ -753,6 +866,8 @@ class BobberTracker:
         self.locked = None      # (x, y) in downscaled pixels
         self.lock_scale = 1.0
         self.lock_radius = 45
+        self.active_view = None
+        self._cross_last = None
         self.baseline = None
         self.miss_frames = 0
         self.seen_frames = 0
@@ -901,6 +1016,226 @@ class BobberTracker:
         out.sort(key=lambda c: c[3] * (c[0] ** 0.15), reverse=True)
         return out[:11], ds, gray, raw
 
+    def _bright_bobber(self, small):
+        """Find the multicolour bobber on bright orange/yellow water.
+
+        In sunny weather the orange water is very saturated; the bobber's
+        white/red/green cap and dark body are the only non-water compact blob.
+        Returns a sorted list of (score, x, y, area) at 1280-scale coordinates.
+        Only active on bright saturated water; dark/fog scenes return [].
+        """
+        hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+        H = hsv[:, :, 0].astype(np.int16)
+        S = hsv[:, :, 1].astype(np.int16)
+        V = hsv[:, :, 2].astype(np.int16)
+        sh, sw = small.shape[:2]
+        # Keep strictly to the working landing band: widening it catches bright
+        # shoreline rocks/foam outside the water that fake a high score.
+        bx0, by0, bx1, by1 = self.roi
+        if bx1 - bx0 > 0.16 or by1 - by0 > 0.20:
+            if self.roi[2] <= 0.62:
+                bx0, bx1, by0, by1 = 0.34, 0.58, 0.60, 0.90
+            else:
+                bx0, bx1, by0, by1 = 0.58, 0.68, 0.74, 0.90
+        gx0, gx1 = int(bx0 * sw), int(bx1 * sw)
+        gy0, gy1 = int(by0 * sh), int(by1 * sh)
+        # gate: only bright, highly saturated warm water
+        medS = float(np.median(S[gy0:gy1, gx0:gx1]))
+        medV = float(np.median(V[gy0:gy1, gx0:gx1]))
+        medH = float(np.median(H[gy0:gy1, gx0:gx1]))
+        if not (medS >= 105.0 and medV >= 112.0 and (medH <= 32 or medH >= 165)):
+            return []
+        white = (S < 105) & (V > 115)
+        colored = (((H < 6) | (H > 168) | ((H > 30) & (H < 100))) &
+                   (S > 45) & (V > 60))
+        dark = (V < 105) & (S > 50)
+        colmask = (white | colored).astype(np.uint8)
+        near_dark = dark & (cv2.dilate(colmask, np.ones((13, 13), np.uint8)) > 0)
+        mask = ((colmask > 0) | near_dark).astype(np.uint8) * 255
+        mask[:max(0, gy0 - 20), :] = 0
+        mask[min(sh, gy1 + 20):, :] = 0
+        mask[:, :max(0, gx0 - 20)] = 0
+        mask[:, min(sw, gx1 + 20):] = 0
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE,
+                                cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
+        n, lab, st, ce = cv2.connectedComponentsWithStats(mask, 8)
+        gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+        bg = cv2.medianBlur(gray, 31)
+        anom = np.abs(gray.astype(np.int16) - bg.astype(np.int16))
+        out = []
+        for i in range(1, n):
+            x, y, w, h, area = st[i]
+            if area < 10 or area > 1500:
+                continue
+            if w / float(max(1, h)) > 4.5 or h / float(max(1, w)) > 4.5:
+                continue
+            cx, cy = ce[i]
+            cx, cy = int(round(cx)), int(round(cy))
+            if not (gx0 <= cx <= gx1 and gy0 <= cy <= gy1):
+                continue
+            comp = lab == i
+            colc = int((colored & comp).sum())
+            wh = int((white & comp).sum())
+            dk = int((dark & comp).sum())
+            if colc < 2:
+                continue
+            xa, xb = max(0, cx - 22), min(sw, cx + 23)
+            ya, yb = max(0, cy - 22), min(sh, cy + 23)
+            a = float(anom[ya:yb, xa:xb].mean())
+            score = area * 0.25 + colc * 1.5 + wh * 0.4 + dk * 0.12 + a * 1.5
+            out.append((float(score), cx, cy, int(area)))
+        out.sort(reverse=True)
+        return out[:5]
+
+    def _bright_lock(self, stack):
+        """Vote with the bright-water colour detector across the lock stack."""
+        if len(stack) < 3:
+            return None
+        hits = []
+        for frm in stack:
+            c = self._bright_bobber(frm)
+            if c and c[0][0] >= 115.0:
+                hits.append(c[0])
+        if len(hits) < max(3, len(stack) - 2):
+            return None
+        xs = [h[1] for h in hits]; ys = [h[2] for h in hits]
+        medx = float(np.median(xs)); medy = float(np.median(ys))
+        max_dev = max(max(abs(x - medx), abs(y - medy)) for x, y in zip(xs, ys))
+        if max_dev > 14.0:
+            return None
+        return medx, medy
+
+    def _water_bobber(self, small, roi):
+        """Low-saturation/white bobber detector on saturated dark-red water.
+
+        The bobber has grey/white/cream parts while the water is highly
+        saturated red/purple; connected low-saturation blobs are validated by a
+        smooth, saturated water ring around them (rejects character/land).
+        """
+        hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+        H = hsv[:, :, 0].astype(np.int16)
+        S = hsv[:, :, 1].astype(np.int16)
+        V = hsv[:, :, 2].astype(np.int16)
+        sh, sw = small.shape[:2]
+        bx0, by0, bx1, by1 = roi
+        gx0, gx1 = int(bx0 * sw), int(bx1 * sw)
+        gy0, gy1 = int(by0 * sh), int(by1 * sh)
+        if gx1 - gx0 < 20 or gy1 - gy0 < 20:
+            return []
+        zoneS = float(np.median(S[gy0:gy1, gx0:gx1]))
+        zoneH = float(np.median(H[gy0:gy1, gx0:gx1]))
+        if zoneS < 105.0 or not (zoneH <= 30 or zoneH >= 160):
+            return []
+        mask = (((S < 115) & (V > 35)).astype(np.uint8)) * 255
+        mask[:gy0, :] = 0; mask[gy1:, :] = 0
+        mask[:, :gx0] = 0; mask[:, gx1:] = 0
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE,
+                                cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
+        n, lab, st, ce = cv2.connectedComponentsWithStats(mask, 8)
+        g = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+        bg = cv2.medianBlur(g, 31)
+        anom = np.abs(g.astype(np.int16) - bg.astype(np.int16))
+        gb = cv2.GaussianBlur(g.astype(np.float32), (0, 0), 3)
+        hp = np.abs(g.astype(np.float32) - gb)
+        yy, xx = np.ogrid[:sh, :sw]
+        out = []
+        for i in range(1, n):
+            x, y, w, h, area = st[i]
+            if area < 20 or area > 1600:
+                continue
+            if w / float(max(1, h)) > 4.5 or h / float(max(1, w)) > 4.5:
+                continue
+            cx, cy = ce[i]
+            cx, cy = int(round(cx)), int(round(cy))
+            if not (gx0 - 10 <= cx <= gx1 + 10 and gy0 - 10 <= cy <= gy1 + 10):
+                continue
+            comp = lab == i
+            lowS = int((S[comp] < 100).sum())
+            xa, xb = max(0, cx - 22), min(sw, cx + 23)
+            ya, yb = max(0, cy - 22), min(sh, cy + 23)
+            a = float(anom[ya:yb, xa:xb].mean())
+            d2 = (xx - cx) ** 2 + (yy - cy) ** 2
+            ring = (d2 >= 28 ** 2) & (d2 <= 45 ** 2)
+            rg = float(hp[ring].mean())
+            rs = float(S[ring].mean())
+            if not (rg <= 7.0 and rs >= max(90.0, 0.93 * zoneS)):
+                continue
+            score = area * 0.2 + lowS * 0.8 + a * 2.0
+            out.append((float(score), cx, cy))
+        out.sort(reverse=True)
+        return out[:4]
+
+    def _detect_water_views(self, small):
+        """Top low-saturation bobber candidate in each of the three view zones."""
+        out = []
+        for view, roi in self.VIEW_ZONES.items():
+            c = self._water_bobber(small, roi)
+            if c:
+                out.append((c[0][0], view, c[0][1], c[0][2], roi))
+        out.sort(reverse=True)
+        return out
+
+    def _water_view_lock(self, stack):
+        if len(stack) < 3:
+            return None
+        votes = {}
+        for frm in stack:
+            for sc, view, x, y, roi in self._detect_water_views(frm):
+                if sc < 75.0:
+                    continue
+                found = None
+                for key, cl in votes.items():
+                    if cl['view'] == view and abs(cl['x'] - x) <= 25 and abs(cl['y'] - y) <= 25:
+                        found = cl; break
+                if found is None:
+                    votes[(view, x // 25, y // 25)] = {
+                        'view': view, 'roi': roi, 'x': float(x), 'y': float(y),
+                        'n': 1, 'sum': float(sc), 'sumx': float(x), 'sumy': float(y)}
+                else:
+                    found['n'] += 1; found['sum'] += sc
+                    found['sumx'] += x; found['sumy'] += y
+        need = max(3, len(stack) - 2)
+        good = [cl for cl in votes.values() if cl['n'] >= need and cl['sum'] / cl['n'] >= 80.0]
+        if not good:
+            return None
+        cl = max(good, key=lambda c: c['sum'] / c['n'])
+        return (cl['sumx'] / cl['n'], cl['sumy'] / cl['n'], cl['view'], cl['roi'])
+
+    def _reanchor(self, x, y, view, gray, ds):
+        self.locked = (float(x), float(y))
+        self.lock_scale = ds
+        self.active_view = view
+        if view in self.VIEW_ZONES:
+            self.roi = self.VIEW_ZONES[view]
+        self._smooth_pos = None
+        self._bright_last = None
+        self._cross_last = None
+        R = self.template_R
+        xi, yi = int(round(x)), int(round(y))
+        tx0, ty0, tx1, ty1 = xi - R, yi - R, xi + R, yi + R
+        pl = max(0, -tx0); pt = max(0, -ty0)
+        pr = max(0, tx1 - gray.shape[1]); pb = max(0, ty1 - gray.shape[0])
+        cur = gray[max(0, ty0):min(gray.shape[0], ty1),
+                   max(0, tx0):min(gray.shape[1], tx1)]
+        if pl or pt or pr or pb:
+            cur = cv2.copyMakeBorder(cur, pt, pb, pl, pr, cv2.BORDER_REPLICATE)
+        if self.template is None or cur.shape == self.template.shape:
+            self.template = cur.copy()
+        self.baseline = None
+        self.baseline_corr = None
+        self.miss_frames = 0
+        self.seen_frames = 0
+        self.miss_counts = []
+        self.baseline_water_diff = None
+        self.locked_water_diff = None
+        self.model_base = None
+        self.model_base_samples = []
+        self.patch_history = []
+        self.prob_history = []
+        self.model_hit_streak = 0
+        self.disappear_frames = 0
+        self.disappear_since = 0.0
+
     def _diff_lock(self, stack, ds):
         """Locate the new compact anomaly after casting using pre-cast water ref.
 
@@ -1023,11 +1358,19 @@ class BobberTracker:
             if len(self.stack) >= self.search_buf:
                 tlock = self._template_lock(self.stack, ds)
                 if tlock is None:
+                    tlock = self._bright_lock(self.stack)
+                if tlock is None:
                     tlock = self._diff_lock(self.stack, ds)
                 if tlock is not None:
                     x, y = tlock
                     self.locked = (float(x), float(y))
                     self.lock_scale = ds
+                    self.active_view = 'normal'
+                    for _v, _r in self.VIEW_ZONES.items():
+                        if (_r[0] * 1280 <= x <= _r[2] * 1280 and
+                                _r[1] * 720 <= y <= _r[3] * 720):
+                            self.active_view = _v
+                            break
                     R = 40
                     self.template_R = R
                     g_last = cv2.cvtColor(self.stack[-1], cv2.COLOR_BGR2GRAY)
@@ -1142,7 +1485,7 @@ class BobberTracker:
         th, tw = tpl.shape[:2]
         R = self.template_R
         bx, by = self.locked
-        margin = 16
+        margin = 22
         x0 = max(0, int(bx) - R - margin); y0 = max(0, int(by) - R - margin)
         x1 = min(gray.shape[1], int(bx) + R + margin + 1)
         y1 = min(gray.shape[0], int(by) + R + margin + 1)
@@ -1154,10 +1497,160 @@ class BobberTracker:
             _, mx, _, loc = cv2.minMaxLoc(res)
             corr = float(mx)
             bestloc = (x0 + loc[0], y0 + loc[1])
-        # Keep the locked center fixed: the model was trained on fixed-center
-        # patches around the initial lock position.  Drifting the center with
-        # template matching accumulates errors in dark scenes and can make a
-        # still-floating bobber's patch look like the pre-cast water.
+        # Follow slow bobber drift on moving water.  The landing position is
+        # correct, but bright-water currents can carry the bobber tens of pixels
+        # away over 10-20s; keeping the center fixed then leaves the model
+        # staring at empty water.  Only move when template correlation is
+        # confident (floating bobber) and the shift is small; when the bobber is
+        # pulled under, correlation collapses and the center stays put.
+        if bestloc is not None and corr >= 0.55:
+            ncx = bestloc[0] + tw / 2.0
+            ncy = bestloc[1] + th / 2.0
+            if getattr(self, '_smooth_pos', None) is None:
+                self._smooth_pos = (float(bx), float(by))
+                self._track_updates = 0
+            sx, sy = self._smooth_pos
+            dx = ncx - sx; dy = ncy - sy
+            # Heavy low-pass: sustained current drift (several px/s) is followed,
+            # while bobbing (±10px within a few frames) is averaged out.
+            sx += max(-2.0, min(2.0, 0.06 * dx))
+            sy += max(-2.0, min(2.0, 0.06 * dy))
+            self._smooth_pos = (sx, sy)
+            off = math.hypot(sx - bx, sy - by)
+            # Dead zone: small offsets (normal bobbing/landing approximation) do
+            # NOT move the locked center, so the model's floating baseline stays
+            # valid.  Only a persistent drift >=14 px re-anchors the center; then
+            # the baseline is re-learned at the new position.
+            if off >= 14.0 and corr >= 0.62:
+                self.locked = (float(sx), float(sy))
+                self._smooth_pos = (float(sx), float(sy))
+                self._track_updates = getattr(self, '_track_updates', 0) + 1
+                self.baseline = None
+                self.baseline_corr = None
+                self.miss_frames = 0
+                self.seen_frames = 0
+                self.miss_counts = []
+                self.baseline_water_diff = None
+                self.locked_water_diff = None
+                self.model_base = None
+                self.model_base_samples = []
+                self.patch_history = []
+                self.prob_history = []
+                self.model_hit_streak = 0
+                self.disappear_frames = 0
+                self.disappear_since = 0.0
+                bx, by = self.locked
+            elif off <= 3.0 and corr >= 0.82:
+                # Refresh the template only when re-anchored/settled on the bobber.
+                self._track_updates = getattr(self, '_track_updates', 0) + 1
+                if self._track_updates % 40 == 0:
+                    xi, yi = int(round(bx)), int(round(by))
+                    tx0, ty0, tx1, ty1 = xi - R, yi - R, xi + R, yi + R
+                    pl = max(0, -tx0); pt = max(0, -ty0)
+                    pr = max(0, tx1 - gray.shape[1]); pb = max(0, ty1 - gray.shape[0])
+                    cur_tpl = gray[max(0, ty0):min(gray.shape[0], ty1),
+                                   max(0, tx0):min(gray.shape[1], tx1)]
+                    if pl or pt or pr or pb:
+                        cur_tpl = cv2.copyMakeBorder(cur_tpl, pt, pb, pl, pr,
+                                                     cv2.BORDER_REPLICATE)
+                    if cur_tpl.shape == tpl.shape:
+                        self.template = cv2.addWeighted(tpl, 0.93, cur_tpl, 0.07, 0)
+        # --- Camera-view switch re-anchor (character-layout classifier) ---
+        # Pressing V during BOBBERING changes which of the three fixed views is
+        # active; classify the camera layout, then locate the bobber in that
+        # view's landing zone with the low-saturation water detector.
+        active_view = getattr(self, 'active_view', None)
+        if active_view is None:
+            active_view = 'normal'
+            for _v, _r in self.VIEW_ZONES.items():
+                if (_r[0] * 1280 <= bx <= _r[2] * 1280 and
+                        _r[1] * 720 <= by <= _r[3] * 720):
+                    active_view = _v; break
+            self.active_view = active_view
+        cur_view = self._classify_waiting_view(small)
+        if cur_view != active_view:
+            lastv = getattr(self, '_view_switch_last', None)
+            if lastv is not None and lastv[0] == cur_view and now - lastv[1] <= 0.8:
+                vstreak = lastv[2] + 1
+            else:
+                vstreak = 1
+            self._view_switch_last = (cur_view, now, vstreak)
+            if vstreak >= 2:
+                cands = self._water_bobber(small, self.VIEW_ZONES[cur_view])
+                if cands and cands[0][0] >= 60.0:
+                    self._reanchor(cands[0][1], cands[0][2], cur_view, gray, ds)
+                    bx, by = self.locked
+                    active_view = cur_view
+        else:
+            self._view_switch_last = None
+        # Same-view dark-red-water drift tracking (reverse/facing views).
+        if active_view in ('reverse', 'facing'):
+            wcand2 = self._water_bobber(small, self.roi)
+            if wcand2 and wcand2[0][0] >= 85.0:
+                _ws, _wx, _wy = wcand2[0]
+                lastw = getattr(self, '_water_last', None)
+                if (lastw is not None and now - lastw[2] <= 0.6 and
+                        math.hypot(_wx - lastw[0], _wy - lastw[1]) <= 22.0):
+                    wstreak = min(6, lastw[3] + 1)
+                else:
+                    wstreak = 1
+                self._water_last = (_wx, _wy, now, wstreak)
+                if wstreak >= 3 and 12.0 <= math.hypot(_wx - bx, _wy - by) <= 140.0:
+                    self._reanchor(_wx, _wy, active_view, gray, ds)
+                    bx, by = self.locked
+            else:
+                self._water_last = None
+        # --- Bright-water bobber drift re-anchor ---
+        # On sunny orange water the multicolour bobber detector is far more
+        # reliable than grey template correlation (the template is mostly
+        # water).  If the bobber drifts >=12 px away from the locked center for
+        # 2 consecutive frames, follow it and re-learn the floating baseline at
+        # the new position.  Small positions differences/bobbing are ignored.
+        if self.roi[2] > 0.62:
+            bb = self._bright_bobber(small)
+            if bb and bb[0][0] >= 110.0:
+                csc, ccx, ccy = bb[0][0], bb[0][1], bb[0][2]
+                last = getattr(self, '_bright_last', None)
+                if (last is not None and now - last[2] <= 0.6 and
+                        math.hypot(ccx - last[0], ccy - last[1]) <= 20.0):
+                    streak = min(6, last[3] + 1)
+                else:
+                    streak = 1
+                self._bright_last = (ccx, ccy, now, streak)
+                dist_b = math.hypot(ccx - bx, ccy - by)
+                if streak >= 3 and 12.0 <= dist_b <= 120.0:
+                    self.locked = (float(ccx), float(ccy))
+                    self._smooth_pos = None
+                    self._bright_last = None
+                    # refresh local template around the new bobber position
+                    xi, yi = int(round(ccx)), int(round(ccy))
+                    tx0, ty0, tx1, ty1 = xi - R, yi - R, xi + R, yi + R
+                    pl = max(0, -tx0); pt = max(0, -ty0)
+                    pr = max(0, tx1 - gray.shape[1]); pb = max(0, ty1 - gray.shape[0])
+                    cur_tpl = gray[max(0, ty0):min(gray.shape[0], ty1),
+                                   max(0, tx0):min(gray.shape[1], tx1)]
+                    if pl or pt or pr or pb:
+                        cur_tpl = cv2.copyMakeBorder(cur_tpl, pt, pb, pl, pr,
+                                                     cv2.BORDER_REPLICATE)
+                    if cur_tpl.shape == self.template.shape:
+                        self.template = cur_tpl.copy()
+                    self.baseline = None
+                    self.baseline_corr = None
+                    self.miss_frames = 0
+                    self.seen_frames = 0
+                    self.miss_counts = []
+                    self.baseline_water_diff = None
+                    self.locked_water_diff = None
+                    self.model_base = None
+                    self.model_base_samples = []
+                    self.patch_history = []
+                    self.prob_history = []
+                    self.model_hit_streak = 0
+                    self.disappear_frames = 0
+                    self.disappear_since = 0.0
+                    bx, by = self.locked
+            else:
+                self._bright_last = None
         count = int(round(max(0.0, min(1.0, corr)) * 100))
         self.last_count = count
         if self.baseline_corr is None:
@@ -1359,8 +1852,8 @@ class BobberTracker:
         self.prob_history.append(prob)
         self.prob_history = self.prob_history[-5:]
         model_active = bool(prob is not None and tex_avg is not None and
-                            prob >= 0.55 and tex_avg < 0.72)
-        strong_collapse = bool(tex_avg is not None and tex_avg < 0.58 and
+                            prob >= 0.55 and tex_avg < 0.84)
+        strong_collapse = bool(tex_avg is not None and tex_avg < 0.62 and
                                (prob is None or prob >= 0.30))
         active = bool(model_active or strong_collapse)
         if active:

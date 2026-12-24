@@ -1,6 +1,8 @@
-# Fallout 76 AutoFish
+# Automated-Fishing (Fallout 76 AutoFish)
 
 **English** | [简体中文](README.md)
+
+> 🖥️ **Fullscreen Supported**: works in **windowed, borderless fullscreen and exclusive fullscreen** modes, with verified common resolutions including 1280×720, 1600×900, 1920×1080, 2560×1440, 3200×1800 and 3840×2160. High-speed fullscreen capture is used automatically with a `PrintWindow` black-frame fallback; the startup menu also offers Auto / Exclusive-fullscreen-compatible / Desktop-capture-only modes.
 
 > ⚠️ **Disclaimer**: This is an external screen-vision + simulated input tool. It does not read/write game memory or inject DLLs.
 > Using automation scripts in Fallout 76 may violate Bethesda's Terms of Service and could lead to account penalties — use at your own risk.
@@ -31,6 +33,16 @@ It captures the game window, recognizes the fishing UI state from screen pixels,
 - [Full game view + analysis indices (1 successful catch clip)](docs/media/three_cycles_full.mp4)
 - [Model view only (center grayscale disk, 5-frame history, model indices)](docs/media/three_cycles_model.mp4)
 
+### Bobber recognition in the three fishing camera views
+
+After casting, switch between the normal, reverse and facing-player views; the script locates the bobber in each view's landing zone. Green box = 64×64 model input, cyan circle = center disk `r=26`, top-right inset = actual grayscale input:
+
+![Normal view](snapshots/bobber_view_normal.png)
+
+![Reverse view](snapshots/bobber_view_reverse.png)
+
+![Facing-player view](snapshots/bobber_view_facing.png)
+
 ---
 
 ## Features
@@ -43,11 +55,11 @@ It captures the game window, recognizes the fishing UI state from screen pixels,
 - **Pre-cast lure learning**: each time `E) Cast` appears, learns the lure hanging on the rod
   (both bright/colourful and dark-silhouette polarities) and picks the fixed landing zone for the
   current camera view from the hanging-lure position.
-- **Bait management (selectable at startup)**:
-  - Recognizes the selected bait name in the bottom bar (普通/改良/卓越鱼饵), ignoring ★, atom icons and count digits;
-  - Detects the "此鱼饵数量不足。" (not enough bait) message in the upper screen;
-  - **Standard mode (default)**: stops auto-fishing when bait runs out;
-  - **Auto-switch mode**: presses D to cycle to the next stocked bait; can target a specific bait or try a configured list until all are exhausted.
+- **Bait management (startup menu: agree disclaimer + single bait / combination, or disagree & exit)**:
+  - Recognizes the current bait name in the bottom bar (普通/改良/卓越鱼饵), ignoring ★, atom icons and count digits;
+  - Detects the "此鱼饵数量不足。" (not enough bait) message;
+  - **Single bait**: switches to the selected bait with D if needed and stops when it runs out;
+  - **Combination**: common+improved, common+superb, improved+superb, or all three; switches into the combo if needed, rotates after exhaustion and stops when all are exhausted.
 - **Multi-view support**: normal view, reverse view, and facing-player view.
 - **Lighting/location-adaptive bobber lock**:
   - Local contrast + scene-adaptive chroma + learned hanging-lure histogram score candidate blobs;
@@ -59,15 +71,17 @@ It captures the game window, recognizes the fishing UI state from screen pixels,
   - Uses only the **center disk** around the locked bobber over the last **5 frames**: grayscale residual, center texture, and frame-to-frame motion; no color, no surrounding water rings;
   - Normalized by the current cast's floating baseline;
   - A bite requires the center to stay completely disappeared:
-    - `prob ≥ 0.55 and tx < 0.72`, or strong collapse `tx < 0.58`;
+    - `prob ≥ 0.55 and tx < 0.84`, or strong collapse `tx < 0.62`;
     - continuously for ≥ `0.20 s` and at least 3 frames;
   - Short dips, small waves, and fake-bite bobbing do not trigger; falls back to rules when missing or `--no-bite-model`.
   - Trained on dark/golden true/fake bite videos with 5× oversampling and 300 epochs.
 - **Closed-loop pointer tracking** in the minigame:
   - Detects dial, red-outline fish icon, and the BetterFishing pointer ball;
-  - Low-gain small-step relative mouse control (default gain 0.55, max step 100 px), fixed safe mid radius `0.60R`;
-  - Angular-velocity lead; if the ball is momentarily lost while progress drops, keeps steering from its last known position;
-  - Red-outline fish detection avoids confusing the pointer ball/glints with the fish near the center.
+  - High-rate local dial capture (downscaled detection at 4K), local search with full-dial ball reacquisition fallback;
+  - Online mouse→ball sensitivity calibration, time-scaled PD control, target-velocity feed-forward and relative-velocity damping;
+  - Wall escape (ball > `0.86R` pulled back toward `0.55R`), safe target radius clamped to `0.30R–0.68R`;
+  - Red-outline fish detection with gold-body validation avoids confusing glints/ball with the fish near the center.
+- **Automatic debug trace**: records per-frame minigame coordinates and control logic to `local_artifacts/trace/<timestamp>/trace.jsonl` with matching dial screenshots under `frames/` (newest 3 sessions kept; disable with `--no-trace`).
 - **Recording tools**:
   - `--record-video`: full game view + analysis indices video;
   - `--record-model-view`: model-view-only video;
@@ -106,6 +120,7 @@ More analysis: [docs/game-analysis.md](docs/game-analysis.md).
 - Fallout 76 on PC (current UI language: **Simplified Chinese**; other languages require replacing the bottom prompt templates)
 - Recommended: **BetterFishing** mod (Nexus #3231)
 - Recommended: 16:9 windowed/borderless game window, kept in the foreground
+- Fullscreen supported: borderless fullscreen uses desktop capture directly; exclusive fullscreen / black frames auto-fallback to `PrintWindow` (`--capture-mode auto|screen|printwindow`)
 
 Install dependencies:
 
@@ -121,16 +136,19 @@ Dependencies: `numpy`, `opencv-python-headless`, `pywin32`.
 
 1. Start the game and enter fishing mode at the water.
 2. Double-click `run.bat`; choose at startup:
-   - `1` Standard fishing (default): stop when bait is insufficient
-   - `2` Auto-switch bait: switch automatically with D when bait runs out; then enter a bait order:
-     - `all` (default): try 普通 → 改良 → 卓越 until all are exhausted
-     - `improved`: only switch to / use improved bait
-     - `common,improved,superb` (or Chinese names): switch in that order
+   - `1` Use a single bait type: choose common / improved / superb; if the current bait differs it auto-switches with D; stops when that bait runs out
+   - `2` Bait combination: choose directly
+     - `1` common + improved
+     - `2` common + superb
+     - `3` improved + superb
+     - `4` common + improved + superb (default)
+     - Switches into the combination if the current bait is not in it, rotates after one runs out, and stops when all are exhausted
    CLI equivalents:
    ```bat
+   python autofish.py --bait-mode auto --bait-order common
+   python autofish.py --bait-mode auto --bait-order common,improved
+   python autofish.py --bait-mode auto --bait-order common,improved,superb
    python autofish.py --bait-mode standard
-   python autofish.py --bait-mode auto --bait-order all
-   python autofish.py --bait-mode auto --bait-order improved
    ```
 3. Switch back to the game window. **No other start hotkey is needed.**
 4. The tool runs automatically:
@@ -158,10 +176,13 @@ The start hotkey has been removed (runs on launch). For an optional manual toggl
 | `--debug` | off | Save annotated frames / lure crop to `debug_out/` |
 | `--no-auto-cast` | off | Do not auto-cast; only auto-hook/control |
 | `--bait-mode` | `standard` | `standard`: stop when out of bait; `auto`: switch bait automatically |
-| `--bait-order` | `all` | Auto mode order: `all` = common→improved→superb; or list like `improved`, `improved,superb` (Chinese names accepted) |
-| `--pointer-gain` | `0.55` | Minigame pointer tracking gain (small-step precision) |
-| `--pointer-max-step` | `100` | Max relative mouse delta per frame (px) |
-| `--aim-radius` | `0.60` | Fixed safe mid-radius target for the pointer ball |
+| `--bait-order` | `all` | Auto mode selection: single bait like `common` (auto-switch to it, stop when empty); combo like `common,improved` (auto-switch into combo, rotate on exhaustion); `all` = try all (Chinese names accepted) |
+| `--pointer-gain` | `0.55` | Tracking gain scale (0.55 = 1× baseline, time-scaled internally) |
+| `--pointer-max-step` | `100` | Legacy compatibility parameter; speed cap now follows radius/dt |
+| `--aim-radius` | `0.68` | Upper target-radius ratio (lower bound `0.30R`, follows fish radius) |
+| `--no-trace` | off | Disable automatic debug trace recording (enabled by default) |
+| `--trace-dir DIR` | `local_artifacts/trace` | Trace directory: JSONL coordinates/control logic + matching dial screenshots |
+| `--trace-max-frames N` | `1500` | Max dial screenshots kept per session (oldest rotated) |
 | `--record-video PATH` | off | Record full game view + analysis indices mp4 |
 | `--record-model-view PATH` | off | Record model-view-only mp4 |
 | `--record-log PATH` | off | Per-frame CSV of all detection indices |
@@ -216,7 +237,7 @@ The repository does not include test assets; if local `tests/assets/` is absent,
 Fallout76AutoFish/
 ├─ autofish.py              # Main app: state machine, hotkeys, input control, self-test
 ├─ f76_vision.py            # Vision: prompts, bait names/out-of-bait message, dial, fish, pointer ball, bobber tracker
-├─ f76win.py                # Win32 capture (PrintWindow) and SendInput mouse/keyboard
+├─ f76win.py                # Win32 foreground screen BitBlt capture (no redraw/flicker) and SendInput
 ├─ templates/               # UI templates: prompts, 3 bait names, out-of-bait message
 ├─ ml/                      # Grayscale bite model: features/training/collection scripts + included weights
 ├─ docs/
@@ -243,11 +264,11 @@ Fallout76AutoFish/
   - Use `--record-model-view` and `--record-log` to inspect the exact model input and per-frame indices.
 - **Bait**
   - Standard mode stops when it detects `此鱼饵数量不足。`.
-  - Auto mode follows `--bait-order`: e.g. `--bait-order improved` only uses improved bait;
-    `--bait-order all` tries common→improved→superb and stops only when all are exhausted.
+  - Auto mode follows `--bait-order`: single bait like `common` checks the current bait and auto-switches to common, stopping when it runs out;
+    combo like `common,improved` auto-switches into the combo, rotates after exhaustion, and stops only when all are exhausted.
 - **Minigame pointer**
-  - Precision first: keep defaults `--pointer-gain 0.55 --pointer-max-step 100 --aim-radius 0.60`;
-  - Do not raise the gain aggressively; large per-step cursor jumps cause overshoot and edge dead-zone sticking.
+  - If tracking deviates, inspect the automatic `local_artifacts/trace/<timestamp>/` JSONL and matching dial screenshots;
+  - Keep `--pointer-gain 0.55` as baseline; overly large gains can still introduce jitter at high rate.
 - **Non-Chinese UI**
   - Replace `templates/prompt_cast.png` and `templates/prompt_reel.png`.
   - Use `--debug` / `--analyze` to verify match scores.

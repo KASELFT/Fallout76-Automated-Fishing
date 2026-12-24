@@ -65,7 +65,7 @@ def _gray_norm(patch):
     h, w = g.shape
     yy, xx = np.ogrid[:h, :w]
     cx, cy = w // 2, h // 2
-    R = max(8, int(round(w * 0.31)))
+    R = max(8, int(round(w * 0.40)))
     d2 = (xx - cx) ** 2 + (yy - cy) ** 2
     disk = d2 <= R * R
     ring = (d2 >= (R * 1.3) ** 2) & (d2 <= (R * 1.95) ** 2)
@@ -87,7 +87,7 @@ def _center_disk(patch):
     h, w = g.shape
     yy, xx = np.ogrid[:h, :w]
     cx, cy = w // 2, h // 2
-    R = max(8, int(round(w * 0.31)))
+    R = max(8, int(round(w * 0.40)))
     disk = ((xx - cx) ** 2 + (yy - cy) ** 2) <= R * R
     return g, disk
 

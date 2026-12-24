@@ -18,6 +18,8 @@ tests/assets/
 
 ml/data/
 ml/source_videos/
+snapshots/fishing_snapshot.png
+local_artifacts/
 ml/__pycache__/
 ml/weights/*
 !ml/weights/bite_model.npz
