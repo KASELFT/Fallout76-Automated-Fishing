@@ -677,77 +677,80 @@ def _draw_bobber_diff_view(bobber, state, now, frame_no):
     roi = dbg.get('roi') or [0.58, 0.75, 0.68, 0.90]
     items = [('black_white', 'BLACK / WHITE', (255, 255, 0)),
              ('exposure', 'EXPOSURE', (0, 220, 255)),
-             ('negative', 'NEGATIVE', (255, 0, 255))]
-    cw = 378
+             ('negative', 'NEGATIVE', (255, 0, 255)),
+             ('color_chroma', 'COLOR / CHROMA', (0, 255, 120)),
+             ('local_contrast', 'LOCAL CONTRAST', (255, 150, 0)),
+             ('stable_black_white', 'STABLE (25% TEMPORAL)', (180, 120, 255))]
+    cw = 376
+    ch = int(round(cw * fh / fw))
     for idx, (key, label, col) in enumerate(items):
-        x0 = 18 + idx * (cw + 14)
+        row, col_i = divmod(idx, 3)
+        x0 = 18 + col_i * (cw + 14)
+        ry_ = 58 + row * 296
         info = reps.get(key)
-        cv2.putText(canvas, label, (x0, 82), cv2.FONT_HERSHEY_SIMPLEX,
-                    0.58, col, 2, cv2.LINE_AA)
+        cv2.putText(canvas, label, (x0, ry_ + 16), cv2.FONT_HERSHEY_SIMPLEX,
+                    0.52, col, 2, cv2.LINE_AA)
         if not info:
-            cv2.putText(canvas, 'no data', (x0 + 10, 170),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, (120, 120, 120), 1)
+            cv2.putText(canvas, 'no data', (x0 + 10, ry_ + 90),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.55, (120, 120, 120), 1)
             continue
         mp = info['map']
         mh, mw = mp.shape[:2]
         color = cv2.applyColorMap(mp, cv2.COLORMAP_JET)
-        fh_img = max(1, int(round(cw * fh / fw)))
-        full = cv2.resize(color, (cw, fh_img), interpolation=cv2.INTER_AREA)
-        y1 = 94
-        canvas[y1:y1 + fh_img, x0:x0 + cw] = full
+        full = cv2.resize(color, (cw, ch), interpolation=cv2.INTER_AREA)
+        y1 = ry_ + 24
+        canvas[y1:y1 + ch, x0:x0 + cw] = full
         # fixed ROI rectangle
         cv2.rectangle(canvas,
-                      (x0 + int(roi[0] * cw), y1 + int(roi[1] * fh_img)),
-                      (x0 + int(roi[2] * cw), y1 + int(roi[3] * fh_img)),
+                      (x0 + int(roi[0] * cw), y1 + int(roi[1] * ch)),
+                      (x0 + int(roi[2] * cw), y1 + int(roi[3] * ch)),
                       (0, 255, 0), 1)
         px, py = info['xy']
         mkx = x0 + int(round(px / fw * cw))
-        mky = y1 + int(round(py / fh * fh_img))
+        mky = y1 + int(round(py / fh * ch))
         cv2.drawMarker(canvas, (mkx, mky), (255, 255, 255),
                        cv2.MARKER_CROSS, 18, 2)
         ok = bool(info.get('ok'))
         st = 'OK' if ok else 'FAIL'
         stcol = (0, 255, 0) if ok else (0, 80, 255)
-        cv2.putText(canvas, '%s (%d,%d) pk=%.1f pr=%.1f cmp=%.2f h=%d' % (
+        cv2.putText(canvas, '%s (%d,%d) pk=%.1f pr=%.1f cmp=%.2f' % (
             st, px, py, info.get('peak', 0.0),
-            info.get('prominence', 0.0), info.get('compact', 0.0),
-            info.get('hits', 0)),
-            (x0, y1 + fh_img + 20), cv2.FONT_HERSHEY_SIMPLEX, 0.41,
+            info.get('prominence', 0.0), info.get('compact', 0.0)),
+            (x0, y1 + ch + 17), cv2.FONT_HERSHEY_SIMPLEX, 0.38,
             stcol, 1, cv2.LINE_AA)
-        # zoomed ROI diff map
-        rx0 = max(0, int(round(roi[0] * mw)))
-        rx1 = min(mw, int(round(roi[2] * mw)))
-        ry0 = max(0, int(round(roi[1] * mh)))
-        ry1 = min(mh, int(round(roi[3] * mh)))
-        if rx1 > rx0 + 1 and ry1 > ry0 + 1:
-            sub = color[ry0:ry1, rx0:rx1]
-            subh = 190
-            sub = cv2.resize(sub, (cw, subh), interpolation=cv2.INTER_NEAREST)
-            zy = y1 + fh_img + 34
-            if zy + subh < H - 30:
-                canvas[zy:zy + subh, x0:x0 + cw] = sub
-                # map peak into zoomed ROI
-                zx = int(round((px / fw - roi[0]) /
-                               max(1e-6, roi[2] - roi[0]) * cw))
-                zy_pk = int(round((py / fh - roi[1]) /
-                                  max(1e-6, roi[3] - roi[1]) * subh))
-                if 0 <= zx < cw and 0 <= zy_pk < subh:
-                    cv2.drawMarker(canvas, (x0 + zx, zy + zy_pk),
-                                   (255, 255, 255), cv2.MARKER_CROSS, 22, 2)
-                cv2.putText(canvas, 'ROI zoom', (x0 + 4, zy + 16),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.42,
-                            (255, 255, 255), 1, cv2.LINE_AA)
     chosen = dbg.get('chosen')
     cl = dbg.get('cluster')
+    nrep = max(1, len(dbg.get('reps') or {}))
     if cl:
-        cv2.putText(canvas, 'CHOSEN VOTE: %s  (%d/3%s)  @ (%d,%d)' % (
-            chosen, cl.get('votes', 0),
+        cv2.putText(canvas, 'CHOSEN VOTE: %s  (%d/%d%s)  @ (%d,%d)  PATCH=%.1f' % (
+            chosen, cl.get('votes', 0), nrep,
             ' strong single' if cl.get('single_strong') else '',
-            int(round(cl['xy'][0])), int(round(cl['xy'][1]))),
-            (18, H - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.44,
+            int(round(cl['xy'][0])), int(round(cl['xy'][1])),
+            float(cl.get('patch', 0.0))),
+            (18, H - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.40,
             (0, 255, 0), 1, cv2.LINE_AA)
+        pi = cl.get('patch_info') or {}
+        if pi:
+            cv2.putText(canvas,
+                        'PATCH %.1f  center=%.1f ring=%.1f compact=%.2f stability=%.2f main=(%s)' % (
+                            float(cl.get('patch', 0.0)),
+                            pi.get('center', 0.0), pi.get('ring', 0.0),
+                            pi.get('compact', 0.0), pi.get('stability', 0.0),
+                            ','.join(str(v) for v in pi.get('main_xy', []))),
+                        (18, H - 32), cv2.FONT_HERSHEY_SIMPLEX, 0.36,
+                        (220, 220, 120), 1, cv2.LINE_AA)
+        ssp = dbg.get('stable_spot')
+        if ssp:
+            cv2.putText(canvas,
+                        '%s @ (%d,%d)  score=%.1f peak=%.1f prom=%.1f compact=%.2f  [E-prompt baseline]' % (
+                            'STABLE-SPOT+CLOSEST' if ssp.get('combined') else 'STABLE-SPOT',
+                            int(round(ssp.get('x', 0))), int(round(ssp.get('y', 0))),
+                            float(ssp.get('score', 0.0)), float(ssp.get('peak', 0.0)),
+                            float(ssp.get('prominence', 0.0)), float(ssp.get('compact', 0.0))),
+                        (18, H - 48), cv2.FONT_HERSHEY_SIMPLEX, 0.34,
+                        (0, 255, 180), 1, cv2.LINE_AA)
     else:
-        cv2.putText(canvas, 'no majority cluster (need >=2 of 3)' +
+        cv2.putText(canvas, 'no majority cluster (need >=2 votes)' +
                     ('  chosen single: %s' % chosen if chosen else ''),
                     (18, H - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.48,
                     (0, 180, 255), 1, cv2.LINE_AA)
@@ -762,7 +765,7 @@ def _write_fishing_snapshot(path, state, bobber, frame, frame_no, now,
     Left: recognized hanging lure/bait crop + lock-location thumbnail.
     Right: current model view (grayscale center disk, 5-frame history, indices).
     """
-    W, H = 1570, 790
+    W, H = 1570, 980
     canvas = np.full((H, W, 3), 16, dtype=np.uint8)
     title = 'FISHING SNAPSHOT  state=%s  frame=%d  time=%.2f' % (state, frame_no, now)
     cv2.putText(canvas, title, (18, 31), cv2.FONT_HERSHEY_SIMPLEX, 0.62,
@@ -837,8 +840,13 @@ def _write_fishing_snapshot(path, state, bobber, frame, frame_no, now,
     if dbg and dbg.get('reps'):
         rep_cols = {'black_white': (255, 255, 0),
                     'exposure': (0, 220, 255),
-                    'negative': (255, 0, 255)}
-        rep_short = {'black_white': 'BW', 'exposure': 'EXP', 'negative': 'NEG'}
+                    'negative': (255, 0, 255),
+                    'color_chroma': (0, 255, 120),
+                    'local_contrast': (255, 150, 0),
+                    'stable_black_white': (180, 120, 255)}
+        rep_short = {'black_white': 'BW', 'exposure': 'EXP',
+                     'negative': 'NEG', 'color_chroma': 'CLR',
+                     'local_contrast': 'HP', 'stable_black_white': 'STB'}
         for key, col in rep_cols.items():
             info = dbg['reps'].get(key)
             if not info:
@@ -880,29 +888,36 @@ def _write_fishing_snapshot(path, state, bobber, frame, frame_no, now,
     except Exception:
         pass
     if dbg and dbg.get('reps'):
-        for key, short in (('black_white', 'BW'),
-                           ('exposure', 'EXP'),
-                           ('negative', 'NEG')):
+        rep_rows = [('black_white', 'BW', (255, 255, 0)),
+                    ('exposure', 'EXP', (0, 220, 255)),
+                    ('negative', 'NEG', (255, 0, 255)),
+                    ('color_chroma', 'CLR', (0, 255, 120)),
+                    ('local_contrast', 'HP', (255, 150, 0)),
+                    ('stable_black_white', 'STB', (180, 120, 255))]
+        for idx, (key, short, col) in enumerate(rep_rows):
             info = dbg['reps'].get(key)
             if not info:
                 continue
-            col = {'BW': (255, 255, 0), 'EXP': (0, 220, 255),
-                   'NEG': (255, 0, 255)}[short]
-            cv2.putText(canvas, '%s (%d,%d) peak=%.1f prom=%.1f cmp=%.2f %s' % (
-                short, info['xy'][0], info['xy'][1], info.get('peak', 0.0),
-                info.get('prominence', 0.0), info.get('compact', 0.0),
-                'OK' if info.get('ok') else 'FAIL'),
-                (20, yy), cv2.FONT_HERSHEY_SIMPLEX, 0.40, col, 1, cv2.LINE_AA)
-            yy += 18
+            cx_ = 20 + (idx % 2) * 155
+            cy_ = yy + (idx // 2) * 15
+            cv2.putText(canvas, '%s(%d,%d)%s' % (
+                short, info['xy'][0], info['xy'][1],
+                'OK' if info.get('ok') else 'X'),
+                (cx_, cy_), cv2.FONT_HERSHEY_SIMPLEX, 0.34, col, 1, cv2.LINE_AA)
+        yy += 3 * 15 + 2
         cl = dbg.get('cluster')
         if cl:
-            cv2.putText(canvas, 'VOTE %d/3%s %s @(%d,%d)' % (
-                cl['votes'], ' STRONG' if cl.get('single_strong') else '',
-                '+'.join(cl['names']),
-                int(round(cl['xy'][0])), int(round(cl['xy'][1]))),
-                (20, yy), cv2.FONT_HERSHEY_SIMPLEX, 0.42,
+            nrep_ = max(1, len(dbg.get('reps') or {}))
+            vtxt = '+'.join(cl['names'])
+            if len(vtxt) > 34:
+                vtxt = '%s+...' % '+' .join(cl['names'][:2])
+            cv2.putText(canvas, 'VOTE %d/%d%s @(%d,%d) PATCH=%.1f' % (
+                cl['votes'], nrep_, ' STRONG' if cl.get('single_strong') else '',
+                int(round(cl['xy'][0])), int(round(cl['xy'][1])),
+                float(cl.get('patch', 0.0))),
+                (20, yy), cv2.FONT_HERSHEY_SIMPLEX, 0.34,
                 (0, 255, 0), 1, cv2.LINE_AA)
-            yy += 18
+            yy += 14
             # draw majority cluster location on the small game view
             vx = gx + int(round(cl['xy'][0] * gw / 1280.0))
             vy = gy + int(round(cl['xy'][1] * gh / 720.0))
@@ -910,6 +925,15 @@ def _write_fishing_snapshot(path, state, bobber, frame, frame_no, now,
                 cv2.circle(canvas, (vx, vy), 8, (255, 255, 255), 2)
                 cv2.drawMarker(canvas, (vx, vy), (255, 255, 255),
                                cv2.MARKER_CROSS, 16, 2)
+        ssp_l = dbg.get('stable_spot')
+        if ssp_l:
+            cv2.putText(canvas, '%s(%d,%d) sc=%.1f' % (
+                'SSP+NEAR' if ssp_l.get('combined') else 'STABLE-SPOT',
+                int(round(ssp_l.get('x', 0))), int(round(ssp_l.get('y', 0))),
+                float(ssp_l.get('score', 0.0))),
+                (20, yy), cv2.FONT_HERSHEY_SIMPLEX, 0.34,
+                (0, 255, 180), 1, cv2.LINE_AA)
+            yy += 14
     if bite_info is not None:
         def _f(v):
             return ('%.2f' % v) if v is not None else '-'
@@ -934,6 +958,80 @@ def _write_fishing_snapshot(path, state, bobber, frame, frame_no, now,
     mv_small = cv2.resize(rv, (1200, 675), interpolation=cv2.INTER_AREA)
     canvas[60:60 + 675, 350:350 + 1200] = mv_small
     cv2.rectangle(canvas, (350, 60), (350 + 1199, 60 + 674), (0, 180, 0), 2)
+    # ---- bottom: high-score before/after patch comparison ----
+    pinfo = None
+    plabel = ''
+    ssp_b = dbg_r.get('stable_spot') if dbg_r else None
+    if ssp_b and (ssp_b.get('patch_info') or {}).get('pre') is not None:
+        pinfo = ssp_b.get('patch_info') or {}
+        plabel = ('STABLE-SPOT + CLOSEST @ (%d,%d)' if ssp_b.get('combined')
+                  else 'STABLE-SPOT @ E-prompt (%d,%d)') % (
+            int(round(ssp_b.get('x', 0))), int(round(ssp_b.get('y', 0))))
+    elif (dbg_r and dbg_r.get('cluster') and
+          (dbg_r['cluster'].get('patch_info') or {}).get('pre') is not None):
+        cl_b = dbg_r['cluster']
+        pinfo = cl_b.get('patch_info') or {}
+        plabel = 'LANDING VOTE @ (%d,%d)' % (
+            int(round(cl_b['xy'][0])), int(round(cl_b['xy'][1])))
+    y0p = 744
+    cv2.rectangle(canvas, (350, y0p), (W - 14, H - 8), (40, 80, 40), 1)
+    cv2.putText(canvas, 'HIGH-SCORE BEFORE / AFTER PATCH COMPARISON', (360, y0p + 20),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.56, (0, 255, 255), 1, cv2.LINE_AA)
+    if pinfo is None:
+        cv2.putText(canvas, 'waiting for before/after patch comparison...',
+                    (370, y0p + 85), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
+                    (0, 200, 255), 1, cv2.LINE_AA)
+    else:
+        psize = 150
+        xs = [365, 530, 695]
+        labels = ['BEFORE (pre-cast)', 'AFTER (landing median)',
+                  'DIFF (cross=main)']
+        for i, (lab, xs_) in enumerate(zip(labels, xs)):
+            cv2.putText(canvas, lab, (xs_, y0p + 43), cv2.FONT_HERSHEY_SIMPLEX,
+                        0.35, (230, 230, 230), 1, cv2.LINE_AA)
+            if i == 0:
+                imgp = pinfo.get('pre')
+            elif i == 1:
+                imgp = pinfo.get('post')
+            else:
+                dm = pinfo.get('diff')
+                imgp = cv2.applyColorMap(dm, cv2.COLORMAP_JET) if dm is not None else None
+            if imgp is not None and getattr(imgp, 'size', 0):
+                canvas[y0p + 50:y0p + 50 + psize, xs_:xs_ + psize] = cv2.resize(
+                    imgp, (psize, psize), interpolation=cv2.INTER_NEAREST)
+                cv2.rectangle(canvas, (xs_, y0p + 50),
+                              (xs_ + psize, y0p + 50 + psize), (90, 90, 90), 1)
+        ml = pinfo.get('main_local')
+        dm = pinfo.get('diff')
+        if ml and dm is not None and getattr(dm, 'size', 0):
+            dh, dw = dm.shape[:2]
+            mxp = xs[2] + int(round(ml[0] * psize / max(1, dw)))
+            myp = y0p + 50 + int(round(ml[1] * psize / max(1, dh)))
+            cv2.drawMarker(canvas, (mxp, myp), (255, 255, 255),
+                           cv2.MARKER_CROSS, 22, 2)
+        sx_ = 870
+        ly = y0p + 55
+        pos_xy = pinfo.get('xy') or [0, 0]
+        lines = [
+            ('PATCH SCORE = %.2f   %s' % (float(pinfo.get('score', 0.0)), plabel),
+             (0, 255, 0)),
+            ('locked position = (%d,%d)   main change = (%s)   offset = %.2f' % (
+                int(round(pos_xy[0])), int(round(pos_xy[1])),
+                ','.join(str(v) for v in pinfo.get('main_xy', [])),
+                float(pinfo.get('offset', 0.0))), (230, 230, 230)),
+            ('center = %.2f   ring = %.2f   peak = %.2f' % (
+                float(pinfo.get('center', 0.0)), float(pinfo.get('ring', 0.0)),
+                float(pinfo.get('peak', 0.0))), (230, 230, 230)),
+            ('compact = %.2f   temporal stability = %.2f' % (
+                float(pinfo.get('compact', 0.0)),
+                float(pinfo.get('stability', 0.0))), (230, 230, 230)),
+            ('left = BEFORE   middle = AFTER   right = DIFF   cross = main changed pixel',
+             (180, 220, 180)),
+        ]
+        for txt_, col_ in lines:
+            cv2.putText(canvas, txt_, (sx_, ly), cv2.FONT_HERSHEY_SIMPLEX,
+                        0.38, col_, 1, cv2.LINE_AA)
+            ly += 26
     tmp = path + '.tmp.png'
     cv2.imwrite(tmp, canvas)
     os.replace(tmp, path)
@@ -1048,6 +1146,9 @@ def main():
     ap.add_argument('--bobber-roi', default='auto',
                     help='浮漂搜索区域：默认 auto = 根据抛竿前学到的鱼饵位置/视角自动选固定落水区；'
                          '也可手动写 x0,y0,x1,y1（画面比例）')
+    ap.add_argument('--bobber-settle', type=float, default=0.0,
+                    help='进入 BOBBERING（显示 E) 开始卷线）后额外等待的秒数，默认 0：'
+                         '此时浮漂已稳定在水面，立即记录稳定参照位置；仅在抛竿延迟异常时才调大')
     ap.add_argument('--bite-model', default='auto',
                     help='参考水面小咬钩模型路径；默认 auto = ml/weights/bite_model.npz，'
                          '不存在则自动回退到规则判定')
@@ -1319,6 +1420,7 @@ def main():
     v = Vision(template_dir)
     v.PROMPT_THRESHOLD = args.prompt_threshold
     bobber = BobberTracker()
+    bobber.lock_settle = max(0.0, float(args.bobber_settle))
     if args.no_bite_model:
         print(' 咬钩小模型: 已禁用，使用水面参照规则判定')
     else:
@@ -2431,8 +2533,9 @@ def main():
                         bobber_fail_saved):
                     # A later lock succeeded after the diagnostic was saved.
                     bobber_fail_saved = False
+                fail_wait = max(2.0, bobber.lock_settle + 1.5)
                 if (bobber.locked is None and not bobber_fail_saved and
-                        now - last_state_change > 2.0):
+                        now - last_state_change > fail_wait):
                     bobber_fail_saved = True
                     try:
                         out_dir = os.path.dirname(snap_path) if snap_path else debug_dir
@@ -2457,7 +2560,7 @@ def main():
                 # While still searching, keep fishing_snapshot.png fresh with
                 # the B/W / exposure / negative pre-vs-post position checks.
                 if (snap_path and binfo.get('state') == 'searching' and
-                        (binfo.get('hits') or 0) >= 6 and
+                        ((binfo.get('hits') or 0) >= 6 or binfo.get('settling')) and
                         now - last_snap_time >= 0.5):
                     last_snap_time = now
                     try:

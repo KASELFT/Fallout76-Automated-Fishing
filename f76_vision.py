@@ -1161,10 +1161,16 @@ class BobberTracker:
         self.baseline_corr = None
         self.search_buf = 6
         self.search_start_time = 0.0
+        # Seconds to ignore after BOBBERING starts.  Default 0: the game shows
+        # E) 开始卷线 only once the bobber is already sitting stably in water,
+        # so frames from that moment are used directly for the reference
+        # position (option --bobber-settle remains for unusual cast delays).
+        self.lock_settle = 0.0
         self.roi_expand_stage = 0
         self.last_diff_info = None
         self.last_diff_debug = None
         self.lock_method = ''
+        self.stable_spot_info = None
         self.baseline_water_diff = None
         self.baseline_color_diff = None
         self.miss_water = []
@@ -1549,36 +1555,63 @@ class BobberTracker:
         if len(stack) < 3:
             return None
 
+        def _norm_roi(ch, roi_box):
+            rx0, ry0, rx1, ry1 = roi_box
+            reg = ch[ry0:ry1, rx0:rx1]
+            mu = float(reg.mean()) if reg.size else float(ch.mean())
+            sd = max(2.0, float(reg.std()) if reg.size else float(ch.std()))
+            return np.clip((ch - mu) / sd * 48.0 + 128.0, 0.0, 255.0)
+
         def _reps(bgr, roi_box):
             g = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
             rx0, ry0, rx1, ry1 = roi_box
             reg = g[ry0:ry1, rx0:rx1]
             mu = float(reg.mean()) if reg.size else float(g.mean())
             sd = max(2.0, float(reg.std()) if reg.size else float(g.std()))
-            # 黑白：原始灰度
+            # 1) 黑白：原始灰度
             bw = g
-            # 曝光：用落水区局部均值/标准差把曝光和对比度拉到同一水平，
-            # 这样钓鱼前后整体变亮/变暗不会把落水变化淹没。
+            # 2) 曝光：落水区局部均值/标准差归一化，抵消整体明暗变化
             exposure = np.clip((g - mu) / sd * 48.0 + 128.0, 0.0, 255.0)
-            # 负片：局部曝光归一化后再按 1%-99% 拉伸并反相，突出亮/暗反转。
+            # 3) 负片：局部曝光归一化后 1%-99% 拉伸并反相
             p1, p99 = (np.percentile(reg, [1.0, 99.0]) if reg.size
                        else (float(g.min()), float(g.max())))
             stretched = np.clip((g - p1) / max(1.0, p99 - p1) * 255.0,
-                                0.0, 270.0)
-            stretched = np.clip(stretched, 0.0, 255.0)
+                                0.0, 255.0)
             negative = 255.0 - stretched
+            # 4) 颜色差：局部归一化的彩度(max-min)，对彩色浮漂敏感
+            bch = bgr[:, :, 0].astype(np.float32)
+            gch = bgr[:, :, 1].astype(np.float32)
+            rch = bgr[:, :, 2].astype(np.float32)
+            chroma = np.maximum(np.maximum(bch, gch), rch) - \
+                np.minimum(np.minimum(bch, gch), rch)
+            color_chroma = _norm_roi(chroma, roi_box)
+            # 5) 局部对比度：高通（原图 - 高斯模糊），突出小浮漂的局部边缘，
+            # 抑制大范围水面明暗变化
+            hp = g - cv2.GaussianBlur(g, (0, 0), 3.0)
+            local_contrast = _norm_roi(hp, roi_box)
             return {'black_white': bw, 'exposure': exposure,
-                    'negative': negative}
+                    'negative': negative, 'color_chroma': color_chroma,
+                    'local_contrast': local_contrast}
 
         roi_box = (x0, y0, x1, y1)
         ref_reps = _reps(ref, roi_box)
         frame_reps = [_reps(fr, roi_box) for fr in stack]
         best = None
         dbg_reps = {}
-        for name in ('black_white', 'exposure', 'negative'):
-            diffs = [cv2.GaussianBlur(np.abs(fr_reps[name] - ref_reps[name]),
-                                      (0, 0), 2.5) for fr_reps in frame_reps]
-            med = np.median(np.stack(diffs, axis=0), axis=0)
+        for name in ('black_white', 'exposure', 'negative',
+                     'color_chroma', 'local_contrast',
+                     'stable_black_white'):
+            if name == 'stable_black_white':
+                # 6) 时间稳定性：每帧灰度差取 25% 分位，落水后持续存在的
+                # 浮漂会保留，而间歇出现的水波/反光会被压低
+                diffs = [cv2.GaussianBlur(
+                    np.abs(fr_reps['black_white'] - ref_reps['black_white']),
+                    (0, 0), 2.5) for fr_reps in frame_reps]
+                med = np.percentile(np.stack(diffs, axis=0), 25, axis=0)
+            else:
+                diffs = [cv2.GaussianBlur(np.abs(fr_reps[name] - ref_reps[name]),
+                                          (0, 0), 2.5) for fr_reps in frame_reps]
+                med = np.median(np.stack(diffs, axis=0), axis=0)
             reg = med[y0:y1, x0:x1]
             if reg.size == 0:
                 continue
@@ -1638,7 +1671,13 @@ class BobberTracker:
         # that are close together belong to the same physical landing point.
         # Votes are weighted by confidence (prominence * compactness) so two
         # correlated noisy wave streaks cannot beat one clean compact bobber.
-        cluster = self._vote_diff_peaks(dbg_reps, sw)
+        # Each candidate cluster is additionally verified by directly comparing
+        # the pre-cast and post-cast image patches at that exact position; this
+        # local before/after change score carries a high weight.
+        def _patch_fn(cx_, cy_):
+            return self._patch_change_score(ref, stack, cx_, cy_, sw, sh)
+
+        cluster = self._vote_diff_peaks(dbg_reps, sw, patch_fn=_patch_fn)
         self.last_diff_debug = {
             'roi': [round(float(v), 3) for v in self.roi],
             'frame_w': int(sw), 'frame_h': int(sh),
@@ -1659,11 +1698,118 @@ class BobberTracker:
         self.lock_method = 'diff_vote_' + '+'.join(cluster['names'])
         return float(cx), float(cy)
 
+    def _patch_change_score(self, ref, stack, cx, cy, sw, sh):
+        """Directly compare pre-cast vs post-cast patches at (cx, cy).
+
+        Returns (score, info).  A real landing spot has a compact, temporally
+        stable change centered at the candidate; a water-wave band has a large
+        ring change / elongated shape and receives a much lower score.
+        """
+        if ref is None or not stack:
+            return 0.0, {}
+        try:
+            R = max(16, int(round(0.024 * float(sw))))  # ~31 px at 1280
+            xa = int(round(cx)) - R
+            xb = int(round(cx)) + R + 1
+            ya = int(round(cy)) - R
+            yb = int(round(cy)) + R + 1
+            xa = max(0, min(sw - 1, xa)); xb = max(1, min(sw, xb))
+            ya = max(0, min(sh - 1, ya)); yb = max(1, min(sh, yb))
+            if xb - xa < 12 or yb - ya < 12:
+                return 0.0, {}
+            if ref.shape[:2] != (sh, sw):
+                ref = cv2.resize(ref, (sw, sh), interpolation=cv2.INTER_AREA)
+            rg = cv2.cvtColor(ref, cv2.COLOR_BGR2GRAY).astype(np.float32)
+            pr = rg[ya:yb, xa:xb]
+            if pr.size < 25:
+                return 0.0, {}
+            mu = float(pr.mean()); sd = max(2.0, float(pr.std()))
+            prn = (pr - mu) / sd * 48.0 + 128.0
+            lx = float(cx - xa); ly = float(cy - ya)
+            yy, xx = np.mgrid[0:pr.shape[0], 0:pr.shape[1]]
+            dd = np.hypot(xx - lx, yy - ly)
+            center = dd <= max(3.0, R * 0.42)
+            ring = (dd >= R * 0.62) & (dd <= R * 0.98)
+            if not center.any() or not ring.any():
+                return 0.0, {}
+            diffs = []
+            for fr in stack:
+                fg = cv2.cvtColor(fr, cv2.COLOR_BGR2GRAY).astype(np.float32)
+                pc = fg[ya:yb, xa:xb]
+                mu2 = float(pc.mean()); sd2 = max(2.0, float(pc.std()))
+                pcn = (pc - mu2) / sd2 * 48.0 + 128.0
+                diffs.append(np.abs(pcn - prn))
+            stk = np.stack(diffs, axis=0)
+            med = np.median(stk, axis=0)
+            cm = float(med[center].mean())
+            rm = float(med[ring].mean())
+            base = float(np.median(med))
+            peak = float(med.max())
+            _, _, _, loc = cv2.minMaxLoc(med)
+            pkx, pky = int(loc[0]), int(loc[1])
+            off = math.hypot(pkx - lx, pky - ly) / max(1.0, R)
+            compact = 0.05
+            try:
+                thr = base + 0.45 * (peak - base)
+                binm = (med >= thr).astype(np.uint8)
+                nc, lb_, st_, _ = cv2.connectedComponentsWithStats(binm, 8)
+                lc = int(lb_[pky, pkx])
+                if lc > 0:
+                    wc = float(st_[lc, cv2.CC_STAT_WIDTH])
+                    hc = float(st_[lc, cv2.CC_STAT_HEIGHT])
+                    ac = float(st_[lc, cv2.CC_STAT_AREA])
+                    aspect = min(wc, hc) / max(1.0, max(wc, hc))
+                    fill = ac / max(1.0, wc * hc)
+                    compact = max(0.05, min(1.0, aspect * (0.5 + 0.5 * fill)))
+            except Exception:
+                compact = 0.05
+            hits = 0
+            for D in diffs:
+                cmean = float(D[center].mean())
+                rmean = float(D[ring].mean())
+                if cmean >= max(4.0, 0.55 * cm) and cmean > rmean + 2.0:
+                    hits += 1
+            stability = hits / float(max(1, len(diffs)))
+            contrast = max(0.0, cm - 0.75 * rm)
+            center_factor = max(0.0, 1.0 - off / 0.9)
+            score = contrast * compact * stability * center_factor
+            # Build explicit before/after/diff patch images for the live
+            # snapshot's high-score comparison panel.
+            try:
+                pre_bgr = ref[ya:yb, xa:xb].copy()
+                post_stack = np.stack(
+                    [fr[ya:yb, xa:xb] for fr in stack], axis=0)
+                post_bgr = np.median(post_stack, axis=0).astype(np.uint8)
+                dmax = max(1.0, float(med.max()))
+                diff_u8 = np.clip(med * (255.0 / dmax), 0, 255).astype(np.uint8)
+            except Exception:
+                pre_bgr = post_bgr = diff_u8 = None
+            info = {
+                'score': round(float(score), 2),
+                'center': round(cm, 2), 'ring': round(rm, 2),
+                'peak': round(peak, 2), 'offset': round(off, 2),
+                'compact': round(compact, 2),
+                'stability': round(stability, 2),
+                'main_xy': [int(xa + pkx), int(ya + pky)],
+                'xy': [int(round(cx)), int(round(cy))],
+                'main_local': [pkx, pky],
+                'radius': int(R),
+            }
+            if pre_bgr is not None:
+                info['pre'] = pre_bgr
+                info['post'] = post_bgr
+                info['diff'] = diff_u8
+            return float(score), info
+        except Exception:
+            return 0.0, {}
+
     @staticmethod
-    def _vote_diff_peaks(reps, sw):
-        """Cluster peaks of different representations and require >=2 votes."""
+    def _vote_diff_peaks(reps, sw, patch_fn=None):
+        """Cluster peaks of different representations; patch comparison is a
+        high-weight verification score for each candidate cluster."""
         pts = []
-        for name in ('black_white', 'exposure', 'negative'):
+        for name in ('black_white', 'exposure', 'negative',
+                     'color_chroma', 'local_contrast', 'stable_black_white'):
             info = reps.get(name)
             if not info or not info.get('ok'):
                 continue
@@ -1702,7 +1848,23 @@ class BobberTracker:
                 best_c['sq'] += p['q']
                 best_c['peak_sum'] += p['peak']
                 best_c['prom_sum'] += p['prominence']
-        clusters.sort(key=lambda c: c['sq'], reverse=True)
+        # High-weight local patch verification: compare the pre-cast and
+        # post-cast images at each candidate position.
+        for cl in clusters:
+            cl['cx'] = cl['sx'] / cl['sq']
+            cl['cy'] = cl['sy'] / cl['sq']
+            cl['patch'] = 0.0
+            cl['patch_info'] = {}
+            if patch_fn is not None:
+                try:
+                    ps, pinfo = patch_fn(cl['cx'], cl['cy'])
+                    cl['patch'] = float(ps)
+                    cl['patch_info'] = pinfo or {}
+                except Exception:
+                    cl['patch'] = 0.0
+                    cl['patch_info'] = {}
+            cl['total'] = cl['sq'] + 6.0 * cl['patch']
+        clusters.sort(key=lambda c: c['total'], reverse=True)
         top = clusters[0]
         multi = [c for c in clusters if len(c['names']) >= 2]
         chosen = None
@@ -1710,29 +1872,128 @@ class BobberTracker:
             chosen = top
         else:
             second = clusters[1] if len(clusters) > 1 else None
-            second_sq = second['sq'] if second else 0.0
+            second_total = second['total'] if second else 0.0
             # Usually require >=2 agreeing representations.  Exception: a
             # single representation can win only if it is decisively stronger
             # (>=1.5x) than the runner-up AND has meaningful absolute quality;
             # this prevents noisy exposure/negative wave bands from outvoting
-            # one clean compact black/white bobber (2 votes vs 1).
-            if top['sq'] >= max(4.0, 1.5 * second_sq):
+            # one clean compact black/white bobber.
+            if top['total'] >= max(4.0, 1.5 * second_total):
                 chosen = top
             elif multi:
-                chosen = max(multi, key=lambda c: (len(c['names']), c['sq']))
-            elif top['sq'] >= 4.0:
+                chosen = max(multi, key=lambda c: (len(c['names']), c['total']))
+            elif top['total'] >= 4.0:
                 chosen = top
         if chosen is None:
             return None
         n = len(chosen['names'])
         return {
-            'xy': [chosen['sx'] / chosen['sq'], chosen['sy'] / chosen['sq']],
+            'xy': [chosen['cx'], chosen['cy']],
             'names': chosen['names'], 'votes': n,
             'peak': chosen['peak_sum'] / n,
             'prominence': chosen['prom_sum'] / n,
             'score': chosen['sq'],
+            'total_score': chosen['total'],
+            'patch': chosen['patch'],
+            'patch_info': chosen['patch_info'],
             'single_strong': bool(n == 1),
         }
+
+    def _stable_spot_lock(self, stack, ds):
+        """Locate the bobber directly from the stable in-water frames after
+        E) 开始卷线 appears (no dependence on pre-cast pose/lighting).
+
+        The bobber is a compact local contrast/colour anomaly that stays at
+        one spot; water waves are suppressed by the temporal median and by
+        down-weighting pixels with high frame-to-frame variance.
+        """
+        if not stack:
+            return None
+        sh, sw = stack[0].shape[:2]
+        x0n, y0n, x1n, y1n = self.roi
+        x0, x1 = max(0, int(x0n * sw)), min(sw, int(x1n * sw))
+        y0, y1 = max(0, int(y0n * sh)), min(sh, int(y1n * sh))
+        if x1 - x0 < 16 or y1 - y0 < 16:
+            return None
+        grays = []
+        chromas = []
+        for fr in stack:
+            g = cv2.cvtColor(fr, cv2.COLOR_BGR2GRAY).astype(np.float32)
+            grays.append(g)
+            mx = fr.max(axis=2).astype(np.float32)
+            mn = fr.min(axis=2).astype(np.float32)
+            chromas.append(mx - mn)
+        gmed = np.median(np.stack(grays, axis=0), axis=0)
+        cmed = np.median(np.stack(chromas, axis=0), axis=0)
+        tstd = np.std(np.stack(grays, axis=0), axis=0)
+        bg = cv2.GaussianBlur(gmed, (0, 0), 9.0)
+        lc = np.abs(gmed - bg)
+        cbg = cv2.GaussianBlur(cmed, (0, 0), 9.0)
+        cc = np.abs(cmed - cbg)
+        wstab = 1.0 / (1.0 + (tstd / 7.0) ** 2)
+        smap = (0.75 * lc + 0.55 * cc) * wstab
+        reg = smap[y0:y1, x0:x1]
+        if reg.size < 20:
+            return None
+        base = float(np.median(reg))
+        _, mxv, _, loc = cv2.minMaxLoc(reg)
+        prom = (float(mxv) - base) / (float(np.median(np.abs(reg - base))) + 1.0)
+        if mxv < 7.0 or prom < 2.5:
+            return None
+        cx = x0 + loc[0]; cy = y0 + loc[1]
+        # shape compactness of the local contrast blob
+        compact = 0.05
+        try:
+            xa = max(0, int(cx) - 20); xb = min(sw, int(cx) + 21)
+            ya = max(0, int(cy) - 20); yb = min(sh, int(cy) + 21)
+            sub = smap[ya:yb, xa:xb]
+            thr = base + 0.45 * (float(mxv) - base)
+            binm = (sub >= thr).astype(np.uint8)
+            nc, lb_, st_, _ = cv2.connectedComponentsWithStats(binm, 8)
+            lc_id = int(lb_[int(cy) - ya, int(cx) - xa]) if binm.size else 0
+            if lc_id > 0:
+                wc = float(st_[lc_id, cv2.CC_STAT_WIDTH])
+                hc = float(st_[lc_id, cv2.CC_STAT_HEIGHT])
+                ac = float(st_[lc_id, cv2.CC_STAT_AREA])
+                aspect = min(wc, hc) / max(1.0, max(wc, hc))
+                fill = ac / max(1.0, wc * hc)
+                compact = max(0.05, min(1.0, aspect * (0.5 + 0.5 * fill)))
+        except Exception:
+            compact = 0.05
+        if compact < 0.22:
+            return None
+        # temporal stability around the candidate center
+        yy, xx = np.ogrid[:sh, :sw]
+        d2 = (xx - cx) ** 2 + (yy - cy) ** 2
+        disk = d2 <= 7 * 7
+        ring = (d2 >= 13 * 13) & (d2 <= 24 * 24)
+        if not disk.any() or not ring.any():
+            return None
+        cmean = float(smap[disk].mean())
+        rmean = float(smap[ring].mean())
+        if cmean < 0.8 * rmean + 1.5:
+            # fall back to comparing temporal stability: stationary spot wins
+            if float(tstd[disk].mean()) > float(tstd[ring].mean()) * 0.85:
+                return None
+        score = max(0.0, cmean - 0.6 * rmean) * compact
+        self.stable_spot_info = {
+            'x': float(cx), 'y': float(cy),
+            'score': round(float(score), 2),
+            'peak': round(float(mxv), 2),
+            'prominence': round(float(prom), 2),
+            'compact': round(float(compact), 2),
+            'center': round(cmean, 2), 'ring': round(rmean, 2),
+        }
+        try:
+            ps, pinfo = self._patch_change_score(
+                self.water_ref, stack, cx, cy, sw, sh)
+            self.stable_spot_info['patch'] = round(float(ps), 2)
+            self.stable_spot_info['patch_info'] = pinfo
+        except Exception:
+            self.stable_spot_info['patch'] = 0.0
+            self.stable_spot_info['patch_info'] = {}
+        self.lock_method = 'stable_spot'
+        return float(cx), float(cy)
 
     def _template_lock(self, stack, ds):
         """Try locating the bobber by appearance templates across the stack.
@@ -1810,15 +2071,73 @@ class BobberTracker:
             if self.search_start_time == 0.0:
                 self.search_start_time = now
             self.roi_expand_stage = 0
+            # Wait for the bobber to actually land: the game shows the reeling
+            # prompt before the line/bobber finishes flying, and cast-animation
+            # frames otherwise produce a strong false change peak in the ROI.
+            if (self.lock_settle > 0.0 and
+                    now - self.search_start_time < self.lock_settle):
+                self.stack = []
+                self.last_diff_debug = None
+                self.last_diff_info = None
+                return {'state': 'searching', 'bite': False, 'count': 0,
+                        'locked': None, 'hits': 0, 'settling': True}
             self.stack.append(small.copy())
             if len(self.stack) > self.search_buf:
                 self.stack.pop(0)
             if len(self.stack) >= self.search_buf:
-                tlock = self._template_lock(self.stack, ds)
-                if tlock is None:
-                    tlock = self._bright_lock(self.stack)
-                if tlock is None:
-                    tlock = self._diff_lock(self.stack, ds)
+                # First: locate the stable in-water bobber directly from the
+                # frames recorded right after E) 开始卷线 appears.
+                self.stable_spot_info = None
+                tlock = self._stable_spot_lock(self.stack, ds)
+                if tlock is not None:
+                    # Also fill the diff debug panels for the snapshot without
+                    # overriding the stable-spot lock result.
+                    self.lock_method = 'stable_spot'
+                    try:
+                        self._diff_lock(self.stack, ds)
+                    except Exception:
+                        pass
+                    # Merge the E-prompt stable-spot location with the nearest
+                    # diff-vote cluster (if close), then re-run the high-score
+                    # before/after patch comparison at the combined position.
+                    try:
+                        cl_ = (self.last_diff_debug or {}).get('cluster')
+                        ssp_ = self.stable_spot_info
+                        if cl_ and cl_.get('xy') is not None and ssp_:
+                            sx_ = float(tlock[0]); sy_ = float(tlock[1])
+                            cx_ = float(cl_['xy'][0]); cy_ = float(cl_['xy'][1])
+                            sh_, sw_ = self.stack[0].shape[:2]
+                            dist_ = math.hypot(sx_ - cx_, sy_ - cy_)
+                            if dist_ <= max(35.0, 0.040 * float(sw_)):
+                                fx_ = 0.5 * (sx_ + cx_)
+                                fy_ = 0.5 * (sy_ + cy_)
+                                ps_, pinfo_ = self._patch_change_score(
+                                    self.water_ref, self.stack, fx_, fy_,
+                                    sw_, sh_)
+                                sp_ = dict(ssp_)
+                                sp_['x'] = float(fx_); sp_['y'] = float(fy_)
+                                sp_['combined'] = True
+                                sp_['combined_from'] = {
+                                    'stable_spot': [sx_, sy_],
+                                    'nearest_diff_cluster': [cx_, cy_],
+                                    'distance': round(float(dist_), 2),
+                                }
+                                sp_['patch'] = round(float(ps_), 2)
+                                sp_['patch_info'] = pinfo_
+                                self.stable_spot_info = sp_
+                                tlock = (fx_, fy_)
+                                self.last_diff_debug['stable_spot'] = dict(sp_)
+                                self.last_diff_debug['chosen'] = \
+                                    'stable_spot+closest_vote'
+                                self.lock_method = 'stable_spot+closest_vote'
+                    except Exception:
+                        pass
+                else:
+                    tlock = self._template_lock(self.stack, ds)
+                    if tlock is None:
+                        tlock = self._bright_lock(self.stack)
+                    if tlock is None:
+                        tlock = self._diff_lock(self.stack, ds)
                 if tlock is not None:
                     x, y = tlock
                     self.locked = (float(x), float(y))
@@ -1849,8 +2168,17 @@ class BobberTracker:
                     self.miss_counts = []
                     self.lock_time = now
                     self.stack = []
+                    if self.stable_spot_info:
+                        try:
+                            if self.last_diff_debug is not None:
+                                self.last_diff_debug['stable_spot'] = dict(self.stable_spot_info)
+                                self.last_diff_debug['chosen'] = 'stable_spot'
+                        except Exception:
+                            pass
                     return {'state': 'searching', 'bite': False, 'count': 0,
-                            'locked': None, 'hits': self.search_buf, 'tmpl_lock': True}
+                            'locked': None, 'hits': self.search_buf, 'tmpl_lock': True,
+                            'lock_method': self.lock_method,
+                            'stable_spot': self.stable_spot_info}
                 clusters = []
                 for frm in self.stack:
                     cands, ds2, g2, raw2 = self._analyze(frm)

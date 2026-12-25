@@ -68,12 +68,15 @@ The vanilla dial shows a translucent red wedge from the centre and a golden fish
 
 ![Vanilla landing check](docs/media/vanilla_landing_check.png)
 
-Before casting, the tool records a pre-cast water reference. After landing, it compares pre-cast vs post-cast frames in three representations — **black/white (raw grayscale)**, **exposure-normalized**, and **negative** — taking the temporal median of the differences and finding a peak inside the fixed narrow landing zone for the current camera view:
+Before casting, the tool records a pre-cast water reference. After landing, it compares pre-cast vs post-cast frames in six representations — **black/white (raw grayscale)**, **exposure-normalized**, **negative**, **color chroma**, **local contrast (high-pass)** and **temporal stability (25th percentile across frames)** — finding peaks inside the fixed narrow landing zone for the current camera view:
 
 - The green box is the fixed landing zone; it is never widened (this avoids locking onto the bottom HUD prompt).
-- White crosses are the candidate peaks of the three representations.
-- Nearby peaks are clustered and voted; a cluster with **at least 2 of 3 votes** and the most votes becomes the final bobber location.
-- In the example, `BW (796,520)` and `EXP (797,521)` cluster into a 2-vote location `(797,521)`; `NEG (838,553)` is too far away and is rejected.
+- Each representation reports its peak, prominence, hit count and compactness (`compact`).
+- Candidate quality = `prominence × compactness`; nearby peaks are clustered and scored jointly.
+- **Highest-weight local before/after patch check**: for each candidate location the pre-cast reference and post-cast frames are compared directly in a local patch around that exact position — measuring whether the main change is centered there, center-vs-ring contrast, compactness, temporal stability and offset. This score is added with a **6× weight** to the cluster total. If the E-prompt stable-spot position and the nearest diff-vote candidate are close (within max(35px, 4% of frame width)), their positions are averaged and the patch check is recomputed at the combined final position.
+- Cluster total = sum of representation qualities + `6 × before/after patch score`.
+- The majority cluster normally wins; a single representation may win only if it is decisively stronger (>=1.5x total), preventing correlated noisy peaks from outvoting a clean compact bobber.
+- The illustration shows an earlier three-representation example (`BW (796,520)` + `EXP (797,521)` → 2-vote location `(797,521)`; `NEG (838,553)` rejected); new snapshots display all six panels plus a bottom **HIGH-SCORE BEFORE / AFTER PATCH COMPARISON** with the pre-cast patch, post-cast median patch, normalized difference map and cross marking the main changed pixel.
 
 ### Bobber recognition in the three fishing camera views
 
@@ -104,10 +107,11 @@ After casting, switch between the normal, reverse and facing-player views; the s
   - **Combination**: common+improved, common+superb, improved+superb, or all three; switches into the combo if needed, rotates after exhaustion and stops when all are exhausted.
 - **Multi-view support**: normal view, reverse view, and facing-player view.
 - **Lighting/location-adaptive bobber lock**:
+  - After entering BOBBERING, wait for the bobber to actually land and settle (default 2.5s, adjustable with `--bobber-settle`); cast/line-flight frames are discarded so the tool does not lock onto a position before the bobber lands;
   - Local contrast + scene-adaptive chroma + learned hanging-lure histogram score candidate blobs;
   - Normal view is preferred; reverse view requires very strong and position-consistent evidence;
-  - Pre-cast water reference compared against post-cast frames in three representations: black/white grayscale, exposure-normalized, and negative; temporal-median differences find the newly landed bobber;
-  - Peaks are clustered by proximity and voted; at least **2 of 3** agreeing representations are required, and the cluster with the most votes wins;
+  - Pre-cast water reference compared against post-cast frames in six representations: black/white, exposure-normalized, negative, color chroma, local contrast high-pass, and temporal stability (25th percentile);
+  - Peaks are clustered by proximity and scored with `prominence × compactness`; majority cluster wins, with a strong-single exception when one candidate is >=1.5x the runner-up;
   - Fixed narrow landing zones per view are never widened (prevents locking onto the bottom HUD prompt);
   - Golden/bright water uses small bobber appearance templates (`ml/weights/bobber_tpl_*.png`) as fallback.
 - **Tiny grayscale bite model (included in this repo)**:
