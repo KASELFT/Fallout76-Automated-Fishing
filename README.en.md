@@ -192,7 +192,7 @@ With BetterFishing installed, the dial shows the mouse pointer ball (`Dot_mc`) p
 
 > Mod features, versions and licensing are governed by the Nexus Mods page. All rights belong to owlyyy; follow the mod page terms and Bethesda's Terms of Service.
 >
-> **Vanilla (no-mod) support**: without BetterFishing, the tool detects the red wedge on the vanilla dial and holds/releases A/D to rotate it toward the fish using the shortest angular direction, releasing early based on measured angular velocity. Force a mode with `--game-mode vanilla|mod|auto` (default `auto`); use `--vanilla-invert` if A/D direction is reversed (also auto-corrected at runtime). `vanilla_test.bat` can temporarily disable/restore BetterFishing for vanilla testing.
+> **Vanilla (no-mod) support**: without BetterFishing, the tool detects the red wedge on the vanilla dial and holds/releases A/D to rotate it toward the fish using the shortest angular direction, releasing early based on measured angular velocity. Force a mode with `--game-mode vanilla|mod|auto` (default `auto`); use `--vanilla-invert` if A/D direction is reversed (also auto-corrected at runtime). For vanilla testing, temporarily remove or disable BetterFishing manually.
 
 ### Manual Installation (Recommended)
 

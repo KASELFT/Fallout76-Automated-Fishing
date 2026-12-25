@@ -212,7 +212,7 @@ python -m pip install -r requirements.txt
 
 > 模组的功能细节、版本更新和授权以 Nexus Mods 页面为准；版权归原作者 owlyyy 所有，请遵守其页面授权说明与 Bethesda 服务条款。
 >
-> **原版无模组支持**：未安装 BetterFishing 时，程序会自动检测原版轮盘上的红色扇形区域，通过按住/松开 A、D 键让红色扇形朝鱼的方向旋转，始终选择最短角度方向，并在接近目标时提前松键避免过冲。也可以强制指定模式：`python autofish.py --game-mode vanilla`（原版 A/D）或 `--game-mode mod`（BetterFishing 指针球）；默认 `auto` 自动识别。若 A/D 方向相反，可加 `--vanilla-invert`，运行中也会自动纠正方向。可用 `vanilla_test.bat` 临时禁用/恢复 BetterFishing 模组进行原版测试。
+> **原版无模组支持**：未安装 BetterFishing 时，程序会自动检测原版轮盘上的红色扇形区域，通过按住/松开 A、D 键让红色扇形朝鱼的方向旋转，始终选择最短角度方向，并在接近目标时提前松键避免过冲。也可以强制指定模式：`python autofish.py --game-mode vanilla`（原版 A/D）或 `--game-mode mod`（BetterFishing 指针球）；默认 `auto` 自动识别。若 A/D 方向相反，可加 `--vanilla-invert`，运行中也会自动纠正方向。原版测试时请手动移走或禁用 BetterFishing 模组。
 
 ### 手动安装步骤（推荐）
 
