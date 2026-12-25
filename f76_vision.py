@@ -146,6 +146,7 @@ class Vision:
         ew = min(roi.shape[1], max(3, int(w * 0.006)))
         ld = dark[:, :lw].mean(axis=1)
         ed = dark[:, :ew].mean(axis=1)
+        pure = gray < 35
         cnt = yellow.sum(axis=1)
         row_thr = max(4, int(w * 0.0016))
         good = (ld > 0.68) & (ed > 0.45) & (cnt >= row_thr)
@@ -199,6 +200,33 @@ class Vision:
             cx0 = min(c[0] for c in cur)
             cx1 = max(c[0] + c[2] for c in cur)
             if (cx1 - cx0) < max(10, int(w * 0.008)):
+                continue
+            if len(cur) < 2:
+                continue
+            # A real reward label is a SOLID BLACK horizontal strip: it has
+            # pure-black padding rows above and below the golden text and a
+            # clean dark background behind the glyphs.  Validate EACH candidate
+            # (not just the best-scoring one) so warm armour/rod/scenery blobs
+            # are rejected without hiding a real label on the same frame.
+            span = min(roi.shape[1], max(int(w * 0.18),
+                                         cx1 + int(max(4, w * 0.01))))
+            frac = pure[:, :span].mean(axis=1)
+            up = 0
+            yy = gy0 - 1
+            while yy >= 0 and frac[yy] > 0.88:
+                up += 1
+                yy -= 1
+            down = 0
+            yy = gy1 + 1
+            while yy < frac.size and frac[yy] > 0.88:
+                down += 1
+                yy += 1
+            if up < 3 or down < 3 or up + down < max(6, int(gh * 0.5)):
+                continue
+            band_pure = pure[gy0:gy1 + 1, :span]
+            band_yellow = yellow[gy0:gy1 + 1, :span]
+            nony = ~band_yellow
+            if nony.any() and float(band_pure[nony].mean()) < 0.78:
                 continue
             score = (float(ld[gy0:gy1 + 1].mean()) +
                      float(ed[gy0:gy1 + 1].mean()) * 0.5 +
@@ -652,6 +680,87 @@ class Vision:
         angle = math.degrees(math.atan2(py - lcy, px - lcx)) % 360.0
         return {'x': gx, 'y': gy, 'angle_deg': angle, 'radius': rr, 'area': area}
 
+    def find_vanilla_sector(self, frame, cx, cy, r):
+        """Find the red wedge of the vanilla (no-mod) fishing minigame.
+
+        The vanilla dial has a translucent red sector from the centre to the
+        outer ring rotated by A/D; covering the fish wins.  Returns
+        {'center_deg','half_deg','width_deg','score','red_frac'} in the same
+        screen-angle convention as fish (0=right, +90=down), or None.
+        """
+        h, w = frame.shape[:2]
+        if any(v is None for v in (cx, cy, r)):
+            return None
+        if r <= 8:
+            return None
+        x0 = max(0, int(cx - r * 1.02))
+        x1 = min(w, int(cx + r * 1.02) + 1)
+        y0 = max(0, int(cy - r * 1.02))
+        y1 = min(h, int(cy + r * 1.02) + 1)
+        if x1 - x0 < 16 or y1 - y0 < 16:
+            return None
+        roi = frame[y0:y1, x0:x1]
+        bch = roi[:, :, 0].astype(np.int16)
+        gch = roi[:, :, 1].astype(np.int16)
+        rch = roi[:, :, 2].astype(np.int16)
+        # Translucent red wedge over the dark scene: R clearly dominates G/B
+        # but is not the bright saturated red outline of the BetterFishing fish.
+        red = ((rch > 45) & ((rch - gch) > 18) & ((rch - bch) > 14) &
+               (rch > 1.32 * gch) & (rch > 1.22 * bch))
+        lcx, lcy = cx - x0, cy - y0
+        rads = np.linspace(0.34, 0.94, 22) * r
+        angs = np.arange(360.0)
+        vals = np.zeros(360, np.float32)
+        for i, deg in enumerate(angs):
+            a = math.radians(deg)
+            ca, sa = math.cos(a), math.sin(a)
+            xs = np.rint(lcx + rads * ca).astype(np.int32)
+            ys = np.rint(lcy + rads * sa).astype(np.int32)
+            ok = (xs >= 0) & (xs < red.shape[1]) & (ys >= 0) & (ys < red.shape[0])
+            if ok.any():
+                vals[i] = float(red[ys[ok], xs[ok]].mean())
+        # Circular smoothing (+-3 degrees).
+        k = 3
+        sm = np.array([vals[(np.arange(i - k, i + k + 1)) % 360].mean()
+                       for i in range(360)], np.float32)
+        mask = sm >= 0.55
+        if int(mask.sum()) < 14:
+            return None
+        if bool(mask.all()):
+            return None
+        # Find circular runs of wedge angles.
+        start = int(np.where(~mask)[0][0])
+        runs = []
+        cur_len = 0
+        cur_st = 0
+        for k2 in range(1, 361):
+            idx = (start + k2) % 360
+            if mask[idx]:
+                if cur_len == 0:
+                    cur_st = k2
+                cur_len += 1
+            elif cur_len:
+                runs.append((cur_st, cur_len))
+                cur_len = 0
+        if cur_len:
+            runs.append((cur_st, cur_len))
+        if not runs:
+            return None
+        best_st, best_len = max(runs, key=lambda t: t[1])
+        width = float(best_len)
+        if width < 18.0 or width > 130.0:
+            return None
+        center = (start + best_st + (best_len - 1) / 2.0) % 360.0
+        in_arc = []
+        for k2 in range(best_len):
+            in_arc.append(vals[(start + best_st + k2) % 360])
+        score = float(np.mean(in_arc)) if in_arc else 0.0
+        if score < 0.55:
+            return None
+        return {'center_deg': float(center), 'half_deg': width / 2.0,
+                'width_deg': width, 'score': score,
+                'red_frac': float(vals.mean())}
+
     # ---------------- high-level frame analysis ----------------
     def analyze(self, frame, scales):
         prompts = self.detect_prompts(frame, scales)
@@ -947,15 +1056,19 @@ class BobberTracker:
                     else best_a)
         if view_guess == 'reverse':
             ax, ay = 0.551, 0.350
-            landing_roi = (0.40, 0.66, 0.56, 0.84)
+            landing_roi = self.VIEW_ZONES['reverse']
             view = 'reverse'
         elif view_guess == 'facing':
             ax, ay = 0.322, 0.022
-            landing_roi = (0.56, 0.48, 0.72, 0.70)
+            landing_roi = self.VIEW_ZONES['facing']
             view = 'facing'
         else:
             ax, ay = 0.495, 0.347
-            landing_roi = (0.58, 0.75, 0.68, 0.90)
+            # Use the calibrated normal-view zone (0.57, 0.68, 0.69, 0.85).
+            # The old (0.58, 0.75, 0.68, 0.90) started just BELOW the actual
+            # landing point (bobber observed at y~0.73), so the pre/post diff
+            # only found a false edge response at the bottom of the box.
+            landing_roi = self.VIEW_ZONES['normal']
             view = 'normal'
         cx_ds, cy_ds = ax * sw, ay * sh
         if best is None:
@@ -963,14 +1076,33 @@ class BobberTracker:
             xi, yi = int(cx_ds), int(cy_ds)
             patch = small[max(0, yi - half):min(sh, yi + half),
                           max(0, xi - half):min(sw, xi + half)].copy()
+            # Even when the compact-blob search fails (dark/foggy scene), the
+            # fixed hanging-lure patch often still contains the lure.  Build a
+            # colour histogram from it so post-cast candidates can still be
+            # scored by lure appearance.
+            f_hist = None
+            f_chroma = 0.0
+            f_reliable = False
+            if patch.size:
+                phsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+                p_s = phsv[:, :, 1]
+                p_v = phsv[:, :, 2]
+                pmask = ((p_s > 45) & (p_v > 45)).astype(np.uint8) * 255
+                if int((pmask > 0).sum()) < 25:
+                    pmask = np.full(phsv.shape[:2], 255, dtype=np.uint8)
+                f_hist = cv2.calcHist([phsv], [0, 1], pmask, [18, 8], [0, 180, 0, 256])
+                cv2.normalize(f_hist, f_hist, alpha=1.0, beta=0.0, norm_type=cv2.NORM_L1)
+                p_cp = patch.max(axis=2).astype(np.int16) - patch.min(axis=2).astype(np.int16)
+                f_chroma = float(p_cp.mean())
+                f_reliable = bool((p_cp > 20).sum() >= 20)
             self.appearance = {
                 'x': cx_ds / ds, 'y': cy_ds / ds,
                 'w': patch.shape[1] / ds, 'h': patch.shape[0] / ds,
                 'cx_ds': float(cx_ds), 'cy_ds': float(cy_ds),
                 'hang_nx': ax, 'hang_ny': ay,
                 'landing_roi': landing_roi,
-                'hist': None, 'patch': patch, 'chroma': 0.0,
-                'hist_reliable': False, 'polarity': 'fallback',
+                'hist': f_hist, 'patch': patch, 'chroma': f_chroma,
+                'hist_reliable': f_reliable, 'polarity': 'fallback',
                 'fallback': True, 'scale': ds, 'view': view,
                 'blob_cx_ds': None, 'blob_cy_ds': None,
             }
@@ -1028,6 +1160,11 @@ class BobberTracker:
         self.template_R = 45
         self.baseline_corr = None
         self.search_buf = 6
+        self.search_start_time = 0.0
+        self.roi_expand_stage = 0
+        self.last_diff_info = None
+        self.last_diff_debug = None
+        self.lock_method = ''
         self.baseline_water_diff = None
         self.baseline_color_diff = None
         self.miss_water = []
@@ -1394,38 +1531,163 @@ class BobberTracker:
         """
         if self.water_ref is None or not stack:
             return None
-        if not (self.roi[0] >= 0.55 and self.roi[2] <= 0.75):
+        # Never widen the landing region: the three view landing zones are
+        # fixed, and widening them made the bottom HUD prompt get locked as a
+        # fake "bobber".  Allow the narrow fixed zones of all views only.
+        if self.roi[3] > 0.92 or (self.roi[2] - self.roi[0]) > 0.30:
             return None
         ref = self.water_ref
         if ref.shape[:2] != stack[0].shape[:2]:
             ref = cv2.resize(ref, (stack[0].shape[1], stack[0].shape[0]),
                              interpolation=cv2.INTER_AREA)
-        refg = cv2.cvtColor(ref, cv2.COLOR_BGR2GRAY).astype(np.float32)
         sh, sw = stack[0].shape[:2]
         x0n, y0n, x1n, y1n = self.roi
         x0, x1 = int(x0n * sw), int(x1n * sw)
         y0, y1 = int(y0n * sh), int(y1n * sh)
         if x1 - x0 < 20 or y1 - y0 < 20:
             return None
-        # Temporal median of |current - water_ref|: the newly landed bobber
-        # stays at one spot (persists), while animated water wave glints move
-        # and cancel out.
-        diffs = []
-        for fr in stack:
-            g = cv2.cvtColor(fr, cv2.COLOR_BGR2GRAY).astype(np.float32)
-            diffs.append(cv2.GaussianBlur(np.abs(g - refg), (0, 0), 3.0))
-        if len(diffs) < 3:
+        if len(stack) < 3:
             return None
-        med = np.median(np.stack(diffs, axis=0), axis=0)
-        reg = med[y0:y1, x0:x1]
-        _, mx, _, loc = cv2.minMaxLoc(reg)
-        cx, cy = x0 + loc[0], y0 + loc[1]
-        # verify the peak is present in at least most individual frames
-        vals = [float(d[max(0, cy-6):cy+7, max(0, cx-6):cx+7].max()) for d in diffs]
-        hits = sum(1 for v in vals if v >= 8.0)
-        if mx < 12.0 or hits < max(3, len(stack) - 2):
+
+        def _reps(bgr, roi_box):
+            g = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
+            rx0, ry0, rx1, ry1 = roi_box
+            reg = g[ry0:ry1, rx0:rx1]
+            mu = float(reg.mean()) if reg.size else float(g.mean())
+            sd = max(2.0, float(reg.std()) if reg.size else float(g.std()))
+            # 黑白：原始灰度
+            bw = g
+            # 曝光：用落水区局部均值/标准差把曝光和对比度拉到同一水平，
+            # 这样钓鱼前后整体变亮/变暗不会把落水变化淹没。
+            exposure = np.clip((g - mu) / sd * 48.0 + 128.0, 0.0, 255.0)
+            # 负片：局部曝光归一化后再按 1%-99% 拉伸并反相，突出亮/暗反转。
+            p1, p99 = (np.percentile(reg, [1.0, 99.0]) if reg.size
+                       else (float(g.min()), float(g.max())))
+            stretched = np.clip((g - p1) / max(1.0, p99 - p1) * 255.0,
+                                0.0, 270.0)
+            stretched = np.clip(stretched, 0.0, 255.0)
+            negative = 255.0 - stretched
+            return {'black_white': bw, 'exposure': exposure,
+                    'negative': negative}
+
+        roi_box = (x0, y0, x1, y1)
+        ref_reps = _reps(ref, roi_box)
+        frame_reps = [_reps(fr, roi_box) for fr in stack]
+        best = None
+        dbg_reps = {}
+        for name in ('black_white', 'exposure', 'negative'):
+            diffs = [cv2.GaussianBlur(np.abs(fr_reps[name] - ref_reps[name]),
+                                      (0, 0), 2.5) for fr_reps in frame_reps]
+            med = np.median(np.stack(diffs, axis=0), axis=0)
+            reg = med[y0:y1, x0:x1]
+            if reg.size == 0:
+                continue
+            _, mx, _, loc = cv2.minMaxLoc(reg)
+            cx, cy = x0 + loc[0], y0 + loc[1]
+            vals = [float(d[max(0, cy - 6):cy + 7,
+                             max(0, cx - 6):cx + 7].max()) for d in diffs]
+            # Require the change to persist in most frames (waves/ripples move).
+            hits = sum(1 for v in vals if v >= max(4.0, 0.40 * mx))
+            base = float(np.median(reg))
+            mad = float(np.median(np.abs(reg - base))) + 1.0
+            prominence = (float(mx) - base) / mad
+            ok = not (hits < max(3, len(stack) - 2) or
+                      mx < 6.0 or prominence < 2.5)
+            # Keep the visual check map for the live snapshot.
+            mmax = float(med.max()) if med.size else 0.0
+            if mmax > 1e-3:
+                map_u8 = np.clip(med * (255.0 / mmax), 0, 255).astype(np.uint8)
+            else:
+                map_u8 = np.zeros(med.shape[:2], np.uint8)
+            dbg_reps[name] = {
+                'xy': [int(cx), int(cy)], 'peak': round(float(mx), 2),
+                'prominence': round(float(prominence), 2),
+                'hits': int(hits), 'ok': bool(ok), 'map': map_u8,
+            }
+            if not ok:
+                continue
+            score = float(mx) * (0.6 + prominence) + 0.8 * float(mx) * hits
+            if best is None or score > best[0]:
+                best = (score, cx, cy, name, float(mx), prominence)
+        # Multi-representation voting: peaks from different representations
+        # that are close together belong to the same physical landing point.
+        # Require a 2-of-3 majority (most votes wins); a single representation
+        # with a higher raw peak must not override two agreeing ones.
+        cluster = self._vote_diff_peaks(dbg_reps, sw)
+        self.last_diff_debug = {
+            'roi': [round(float(v), 3) for v in self.roi],
+            'frame_w': int(sw), 'frame_h': int(sh),
+            'reps': dbg_reps,
+            'chosen': ('+'.join(cluster['names']) if cluster else None),
+            'cluster': cluster,
+        }
+        if cluster is None:
+            self.last_diff_info = None
             return None
+        cx, cy = cluster['xy']
+        self.last_diff_info = {
+            'method': 'vote_' + '+'.join(cluster['names']),
+            'peak': round(float(cluster['peak']), 2),
+            'prominence': round(float(cluster['prominence']), 2),
+            'votes': int(cluster['votes']),
+        }
+        self.lock_method = 'diff_vote_' + '+'.join(cluster['names'])
         return float(cx), float(cy)
+
+    @staticmethod
+    def _vote_diff_peaks(reps, sw):
+        """Cluster peaks of different representations and require >=2 votes."""
+        pts = []
+        for name in ('black_white', 'exposure', 'negative'):
+            info = reps.get(name)
+            if not info or not info.get('ok'):
+                continue
+            xy = info.get('xy') or [0, 0]
+            q = max(1.0, float(info.get('peak', 0.0)) *
+                    (0.6 + max(0.0, float(info.get('prominence', 0.0)))))
+            pts.append({'name': name, 'x': float(xy[0]), 'y': float(xy[1]),
+                        'q': q, 'peak': float(info.get('peak', 0.0)),
+                        'prominence': float(info.get('prominence', 0.0))})
+        if len(pts) < 2:
+            return None
+        dist_thr = max(20.0, 0.026 * float(sw))  # ~33 px at 1280
+        pts.sort(key=lambda p: p['q'], reverse=True)
+        clusters = []
+        for p in pts:
+            best_c = None
+            best_d = None
+            for cl in clusters:
+                # distance to current weighted centroid
+                d = ((p['x'] - cl['sx'] / cl['sq']) ** 2 +
+                     (p['y'] - cl['sy'] / cl['sq']) ** 2) ** 0.5
+                if d <= dist_thr and (best_d is None or d < best_d):
+                    best_d = d
+                    best_c = cl
+            if best_c is None:
+                clusters.append({
+                    'names': [p['name']], 'sx': p['x'] * p['q'],
+                    'sy': p['y'] * p['q'], 'sq': p['q'],
+                    'peak_sum': p['peak'], 'prom_sum': p['prominence'],
+                })
+            else:
+                best_c['names'].append(p['name'])
+                best_c['sx'] += p['x'] * p['q']
+                best_c['sy'] += p['y'] * p['q']
+                best_c['sq'] += p['q']
+                best_c['peak_sum'] += p['peak']
+                best_c['prom_sum'] += p['prominence']
+        clusters.sort(key=lambda c: (len(c['names']), c['sq']), reverse=True)
+        top = clusters[0]
+        if len(top['names']) < 2:
+            return None
+        n = len(top['names'])
+        return {
+            'xy': [top['sx'] / top['sq'], top['sy'] / top['sq']],
+            'names': top['names'], 'votes': n,
+            'peak': top['peak_sum'] / n,
+            'prominence': top['prom_sum'] / n,
+            'score': top['sq'],
+        }
 
     def _template_lock(self, stack, ds):
         """Try locating the bobber by appearance templates across the stack.
@@ -1500,6 +1762,9 @@ class BobberTracker:
             # (no stable cluster); the bobber stays at one spot and ranks high in
             # every frame, so it wins the vote even in dusk/fog scenes.  A pure
             # median image can blur a bobbing bobber while leaving static rocks.
+            if self.search_start_time == 0.0:
+                self.search_start_time = now
+            self.roi_expand_stage = 0
             self.stack.append(small.copy())
             if len(self.stack) > self.search_buf:
                 self.stack.pop(0)

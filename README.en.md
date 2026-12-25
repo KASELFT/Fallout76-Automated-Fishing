@@ -4,9 +4,12 @@
 
 > 🖥️ **Fullscreen Supported**: works in **windowed, borderless fullscreen and exclusive fullscreen** modes, with verified common resolutions including 1280×720, 1600×900, 1920×1080, 2560×1440, 3200×1800 and 3840×2160. High-speed fullscreen capture is used automatically with a `PrintWindow` black-frame fallback; the startup menu also offers Auto / Exclusive-fullscreen-compatible / Desktop-capture-only modes.
 
-> 📦 **Portable / No-install build**: download `Automated-Fishing-portable-win64.zip` from [GitHub Releases](https://github.com/KASELFT/Fallout76-Automated-Fishing/releases/latest) (also stored at `dist/Automated-Fishing-portable-win64.zip`). It bundles the embedded Python runtime, NumPy, OpenCV, pywin32, bite model, templates and OCR script. Extract and double-click `run.bat`; **no Python installation, pip install or exe is required**. The game and BetterFishing mod are still required. The portable `run.bat` automatically raises the embedded `python.exe` integrity level to Medium, preventing Windows UIPI from silently blocking key/mouse input when extracted into Low-integrity folders such as Downloads.
+> 📦 **Portable / No-install build**: download `Automated-Fishing-portable-win64.zip` from [GitHub Releases](https://github.com/KASELFT/Fallout76-Automated-Fishing/releases/latest) (also stored at `dist/Automated-Fishing-portable-win64.zip`). It bundles the embedded Python runtime, NumPy, OpenCV, pywin32, bite model, templates and OCR script. Extract and double-click `run.bat`; **no Python installation, pip install or exe is required**. Only the Fallout 76 game itself is required — **the BetterFishing mod is no longer required** (it is optional). The portable `run.bat` automatically raises the embedded `python.exe` integrity level to Medium, preventing Windows UIPI from silently blocking key/mouse input when extracted into Low-integrity folders such as Downloads.
 
-> 🧩 **Mod dependency (current version)**: The current version **requires the BetterFishing mod** for minigame pointer tracking. A future version plans to add **vanilla A/D fishing control** so the mod will no longer be required (not implemented yet; refer to future release notes).
+> 🧩 **Two minigame modes (auto-detected)**:
+> - With **BetterFishing** installed: pointer-ball tracking mode;
+> - Without BetterFishing (vanilla): automatic **vanilla A/D sector mode** — press A/D to rotate the red wedge and follow the fish using the shortest angular direction.
+> BetterFishing is now optional; only the pointer-ball mode needs it.
 
 > ⚠️ **Disclaimer**: This is an external screen-vision + simulated input tool. It does not read/write game memory or inject DLLs.
 > Using automation scripts in Fallout 76 may violate Bethesda's Terms of Service and could lead to account penalties — use at your own risk.
@@ -16,19 +19,18 @@
 
 ## Overview
 
-A fishing automation assistant for **Fallout 76 (PC)**, designed for the **BetterFishing (Nexus #3231)** mod.
+A fishing automation assistant for **Fallout 76 (PC)**, primarily supporting the **vanilla (no-mod)** game while also supporting the optional **BetterFishing (Nexus #3231)** mod.
 It captures the game window, recognizes the fishing UI state from screen pixels, and simulates keyboard/mouse input to:
-
-> **Required mod**: The minigame pointer tracking relies on the improved fishing dial from
-> [BetterFishing - Relax and Catch More Fish (Nexus Mods #3231)](https://www.nexusmods.com/fallout76/mods/3231?tab=description) by owlyyy
-> (the pointer ball pulled from the dial center). This project does not redistribute or modify BetterFishing files; all rights belong to its author.
 
 - Auto-cast when the bottom prompt shows `E) Cast` / `E) 抛竿`
 - Detect the bobber being pulled under and auto-hook (`E) Start Reeling` state)
-- Control the minigame "pointer ball" to follow the fish icon / fishing line
+- **Vanilla minigame**: detect the red wedge and fish icon, hold/release A/D to rotate the wedge toward the fish using the shortest direction
+- **Optional BetterFishing mode**: when the pointer ball on the improved dial is detected, automatically switch to mouse pointer-ball tracking
 - Press E to continue after the result screen and start the next round
 
 **Runs immediately on launch**: no start hotkey is required. When no fishing UI is detected, the tool stays in `IDLE` and does not move the mouse or press any keys.
+
+> Vanilla mode does not need BetterFishing. Only the pointer-ball mode requires it; see the dedicated optional-mod section below.
 
 ---
 
@@ -36,6 +38,25 @@ It captures the game window, recognizes the fishing UI state from screen pixels,
 
 - [Full game view + analysis indices (1 successful catch clip)](docs/media/three_cycles_full.mp4)
 - [Model view only (center grayscale disk, 5-frame history, model indices)](docs/media/three_cycles_model.mp4)
+
+### Vanilla (no-mod) detection examples
+
+#### Vanilla minigame: red wedge + fish
+
+![Vanilla red wedge detection](docs/media/vanilla_dial.png)
+
+The vanilla dial shows a translucent red wedge from the centre and a golden fish icon. The script measures the wedge centre angle and fish angle, computes the shortest signed angular error, holds/releases `A` and `D` to rotate the wedge onto the fish, and releases early based on angular velocity. Default mapping assumes D increases the angle and A decreases it; it auto-corrects if reversed (or use `--vanilla-invert`).
+
+#### Vanilla bobber landing: black/white, exposure and negative comparison + majority vote
+
+![Vanilla landing check](docs/media/vanilla_landing_check.png)
+
+Before casting, the tool records a pre-cast water reference. After landing, it compares pre-cast vs post-cast frames in three representations — **black/white (raw grayscale)**, **exposure-normalized**, and **negative** — taking the temporal median of the differences and finding a peak inside the fixed narrow landing zone for the current camera view:
+
+- The green box is the fixed landing zone; it is never widened (this avoids locking onto the bottom HUD prompt).
+- White crosses are the candidate peaks of the three representations.
+- Nearby peaks are clustered and voted; a cluster with **at least 2 of 3 votes** and the most votes becomes the final bobber location.
+- In the example, `BW (796,520)` and `EXP (797,521)` cluster into a 2-vote location `(797,521)`; `NEG (838,553)` is too far away and is rejected.
 
 ### Bobber recognition in the three fishing camera views
 
@@ -68,7 +89,9 @@ After casting, switch between the normal, reverse and facing-player views; the s
 - **Lighting/location-adaptive bobber lock**:
   - Local contrast + scene-adaptive chroma + learned hanging-lure histogram score candidate blobs;
   - Normal view is preferred; reverse view requires very strong and position-consistent evidence;
-  - Pre-cast water reference + temporal-median `|current - reference|` finds the newly landed bobber at different locations;
+  - Pre-cast water reference compared against post-cast frames in three representations: black/white grayscale, exposure-normalized, and negative; temporal-median differences find the newly landed bobber;
+  - Peaks are clustered by proximity and voted; at least **2 of 3** agreeing representations are required, and the cluster with the most votes wins;
+  - Fixed narrow landing zones per view are never widened (prevents locking onto the bottom HUD prompt);
   - Golden/bright water uses small bobber appearance templates (`ml/weights/bobber_tpl_*.png`) as fallback.
 - **Tiny grayscale bite model (included in this repo)**:
   - `ml/weights/bite_model.npz`: `45 → 32(ReLU) → 1(sigmoid)`, ~1500 params, pure NumPy inference;
@@ -79,11 +102,13 @@ After casting, switch between the normal, reverse and facing-player views; the s
     - continuously for ≥ `0.20 s` and at least 3 frames;
   - Short dips, small waves, and fake-bite bobbing do not trigger; falls back to rules when missing or `--no-bite-model`.
   - Trained on dark/golden true/fake bite videos with 5× oversampling and 300 epochs.
-- **Closed-loop pointer tracking** in the minigame (OCR catch logging uses multi-pass Windows OCR plus a built-in 52-name official fish/newt list; the ball target follows the fish radius while staying slightly outside it, ~0.05R, and outer-rim fish are no longer pulled back to the centre):
+- **Vanilla minigame A/D wedge control**: detects the red wedge (when BetterFishing is absent), computes the shortest signed fish-vs-wedge angular error, holds/releases A/D with angular-velocity-based early release, and releases keys on pause/end/focus-loss/exit.
+- **Closed-loop pointer tracking** in the minigame (OCR catch logging uses multi-pass Windows OCR plus a built-in 52-name official fish/newt list):
   - Detects dial, red-outline fish icon, and the BetterFishing pointer ball;
   - High-rate local dial capture (downscaled detection at 4K), local search with full-dial ball reacquisition fallback;
   - Online mouse→ball sensitivity calibration, time-scaled PD control, target-velocity feed-forward and relative-velocity damping;
-  - Wall escape (ball > `0.86R` pulled back toward `0.55R`), safe target radius clamped to `0.30R–0.68R`;
+  - Target radius follows the fish radius while staying slightly outside it (~0.05R, ~0.035R for very outer fish, capped around 0.985R); outer-rim fish are no longer pulled back to the centre;
+  - Limited stale prediction (~15 frames) and state-reset deadlock protection keep the ball recoverable near the rim;
   - Red-outline fish detection with gold-body validation avoids confusing glints/ball with the fish near the center.
 - **Automatic debug trace**: records per-frame minigame coordinates and control logic to `local_artifacts/trace/<timestamp>/trace.jsonl` with matching dial screenshots under `frames/` (newest 3 sessions kept; disable with `--no-trace`).
 - **Recording tools**:
@@ -122,7 +147,7 @@ More analysis: [docs/game-analysis.md](docs/game-analysis.md).
 - Windows 10 / 11
 - Python 3.10+ (developed on Python 3.11)
 - Fallout 76 on PC (current UI language: **Simplified Chinese**; other languages require replacing the bottom prompt templates)
-- Recommended: **BetterFishing** mod (Nexus #3231)
+- Vanilla game works out of the box; **BetterFishing (Nexus #3231) is optional** (installed = pointer-ball mode, absent = vanilla A/D wedge mode)
 - Recommended: 16:9 windowed/borderless game window, kept in the foreground
 - Fullscreen supported: borderless fullscreen uses desktop capture directly; exclusive fullscreen / black frames auto-fallback to `PrintWindow` (`--capture-mode auto|screen|printwindow`)
 
@@ -136,9 +161,24 @@ Dependencies: `numpy`, `opencv-python-headless`, `pywin32`.
 
 ---
 
-## Required Mod: BetterFishing
+## Optional Mod: BetterFishing (Pointer-Ball Mode, Detailed)
 
 This project does **not** include or redistribute the BetterFishing mod. Install it yourself from Nexus Mods.
+
+### What the tool sees in BetterFishing mode
+
+![BetterFishing pointer ball detection](docs/media/mod_pointer_dial.png)
+
+With BetterFishing installed, the dial shows the mouse pointer ball (`Dot_mc`) pulled from the centre together with a red-outlined fish icon. The tool automatically switches to mouse pointer-ball tracking:
+
+- Detects dial centre/radius, red-outline fish and the pointer ball; validates the gold fish body when near the centre;
+- Small initial shove then online mouse-pixel → ball-pixel sensitivity calibration;
+- Time-scaled PD + target-velocity feed-forward + relative-velocity damping; recovery when near the rim or lagging too far;
+- Target radius follows fish radius while staying slightly outside it (~0.05R, ~0.035R near the rim, max ~0.985R);
+- Limited stale-position prediction (about 15 frames) and full-dial reacquisition prevent runaway commands from pushing the ball to the rim;
+- Force a mode with `--game-mode mod` (pointer ball) or `--game-mode vanilla` (vanilla A/D); default `--game-mode auto` detects automatically.
+
+### Features and installation
 
 | Item | Details |
 |---|---|
@@ -146,11 +186,11 @@ This project does **not** include or redistribute the BetterFishing mod. Install
 | Source | Nexus Mods #3231 by owlyyy — https://www.nexusmods.com/fallout76/mods/3231 |
 | Type | Fallout 76 `.ba2` archive mod (normally copy into `Data` and register in `Fallout76Custom.ini`; no script extender required) |
 | Purpose | Makes the fishing minigame easier and more relaxing: fish move slower and more predictably, with fewer sudden erratic movements; its improved dial provides the pointer "ball" (`Dot_mc`) pulled from the center |
-| Why this script needs it | Fish detection, dial localization and pointer-ball control are tuned for BetterFishing's improved dial/ball mechanics; the minigame may not work correctly without it |
+| Why this script supports it | When installed, the minigame automatically uses pointer-ball tracking; when absent it uses vanilla A/D wedge mode |
 
 > Mod features, versions and licensing are governed by the Nexus Mods page. All rights belong to owlyyy; follow the mod page terms and Bethesda's Terms of Service.
 >
-> **Roadmap note**: The current v1.0.x release depends on BetterFishing's improved dial/pointer-ball mechanics. A future version plans to add **vanilla A/D fishing control** so the mod will not be required; vanilla A/D support is planned only and not implemented yet.
+> **Vanilla (no-mod) support**: without BetterFishing, the tool detects the red wedge on the vanilla dial and holds/releases A/D to rotate it toward the fish using the shortest angular direction, releasing early based on measured angular velocity. Force a mode with `--game-mode vanilla|mod|auto` (default `auto`); use `--vanilla-invert` if A/D direction is reversed (also auto-corrected at runtime). `vanilla_test.bat` can temporarily disable/restore BetterFishing for vanilla testing.
 
 ### Manual Installation (Recommended)
 
