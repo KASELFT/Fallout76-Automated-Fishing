@@ -6,6 +6,8 @@
 
 > 📦 **免安装便携版（Portable / No install）**：请到 [GitHub Releases](https://github.com/KASELFT/Fallout76-Automated-Fishing/releases/latest) 下载 `Automated-Fishing-portable-win64.zip`（仓库内也保存在 `dist/Automated-Fishing-portable-win64.zip`）。已内置 Python 运行环境、NumPy、OpenCV、pywin32、咬钩模型、识别模板和 OCR 脚本。其他用户只需解压后双击 `run.bat`，**不需要安装 Python，也不需要执行 pip install，也不需要 exe**；仍需要安装游戏与 BetterFishing 模组。
 
+> 🧩 **模组依赖（当前版本）**：当前版本**必须安装 BetterFishing 模组**才能正常使用小游戏跟球功能；后续版本计划开发 **原版（Vanilla）A/D 操控钓鱼** 支持，届时可不再依赖该模组（该功能尚未实现，请以未来版本说明为准）。
+
 > ⚠️ **免责声明**：本项目是外部屏幕视觉 + 键鼠模拟工具，不读写游戏内存、不注入 DLL。
 > 在《辐射76》中使用自动化脚本可能违反 Bethesda 服务条款，存在账号处罚风险，请自行判断与承担。
 > 本项目为个人维护的开源项目，欢迎在 GitHub 提交 issue / PR。
@@ -163,6 +165,8 @@ python -m pip install -r requirements.txt
 | 为什么本脚本需要它 | 本项目的红圈鱼识别、轮盘定位和小游戏跟球控制是针对 BetterFishing 改进后的轮盘/指针球机制调校的；未安装该模组时，小游戏阶段可能无法正常工作 |
 
 > 模组的功能细节、版本更新和授权以 Nexus Mods 页面为准；版权归原作者 owlyyy 所有，请遵守其页面授权说明与 Bethesda 服务条款。
+>
+> **版本路线说明**：当前版本（v1.0.x）强依赖 BetterFishing 模组的改进轮盘/指针球机制；后续计划开发原版（Vanilla）钓鱼的 **A/D 操控** 支持，以便在未安装 BetterFishing 时也能使用。原版 A/D 支持目前尚在规划中、尚未实现。
 
 ### 手动安装步骤（推荐）
 

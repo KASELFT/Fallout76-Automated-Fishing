@@ -6,6 +6,8 @@
 
 > 📦 **Portable / No-install build**: download `Automated-Fishing-portable-win64.zip` from [GitHub Releases](https://github.com/KASELFT/Fallout76-Automated-Fishing/releases/latest) (also stored at `dist/Automated-Fishing-portable-win64.zip`). It bundles the embedded Python runtime, NumPy, OpenCV, pywin32, bite model, templates and OCR script. Extract and double-click `run.bat`; **no Python installation, pip install or exe is required**. The game and BetterFishing mod are still required.
 
+> 🧩 **Mod dependency (current version)**: The current version **requires the BetterFishing mod** for minigame pointer tracking. A future version plans to add **vanilla A/D fishing control** so the mod will no longer be required (not implemented yet; refer to future release notes).
+
 > ⚠️ **Disclaimer**: This is an external screen-vision + simulated input tool. It does not read/write game memory or inject DLLs.
 > Using automation scripts in Fallout 76 may violate Bethesda's Terms of Service and could lead to account penalties — use at your own risk.
 > This is a personal open-source project; issues and PRs are welcome on GitHub.
@@ -147,6 +149,8 @@ This project does **not** include or redistribute the BetterFishing mod. Install
 | Why this script needs it | Fish detection, dial localization and pointer-ball control are tuned for BetterFishing's improved dial/ball mechanics; the minigame may not work correctly without it |
 
 > Mod features, versions and licensing are governed by the Nexus Mods page. All rights belong to owlyyy; follow the mod page terms and Bethesda's Terms of Service.
+>
+> **Roadmap note**: The current v1.0.x release depends on BetterFishing's improved dial/pointer-ball mechanics. A future version plans to add **vanilla A/D fishing control** so the mod will not be required; vanilla A/D support is planned only and not implemented yet.
 
 ### Manual Installation (Recommended)
 
