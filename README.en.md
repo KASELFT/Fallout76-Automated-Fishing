@@ -11,6 +11,8 @@
 > - Without BetterFishing (vanilla): automatic **vanilla A/D sector mode** — press A/D to rotate the red wedge and follow the fish using the shortest angular direction.
 > BetterFishing is now optional; only the pointer-ball mode needs it.
 
+> 🎣 **Bobber / bait tip**: The default bobber can work, but a **bright, high-contrast bobber/bait** that differs strongly from the water and background (e.g. bright yellow, fluorescent, red/white, or other vivid colors) is recommended. In dark water, fog, overcast or dusk scenes it produces a much more stable peak in the black/white, exposure and negative landing checks. The tool re-learns the current lure/bobber appearance before every cast, so no configuration change is needed after swapping it.
+
 > ⚠️ **Disclaimer**: This is an external screen-vision + simulated input tool. It does not read/write game memory or inject DLLs.
 > Using automation scripts in Fallout 76 may violate Bethesda's Terms of Service and could lead to account penalties — use at your own risk.
 > This is a personal open-source project; issues and PRs are welcome on GitHub.
