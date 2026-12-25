@@ -4,7 +4,7 @@
 
 > 🖥️ **全屏支持（Fullscreen Supported）**：支持 **窗口 / 无边框全屏 / 独占全屏** 模式，覆盖 1280×720、1600×900、1920×1080、2560×1440、3200×1800、3840×2160 等常见分辨率。全屏下自动使用高速抓屏，遇到黑帧自动切换 `PrintWindow`，并在启动菜单提供“自动 / 独占全屏兼容 / 仅桌面抓屏”三种模式。
 
-> 📦 **免安装便携版（Portable / No install）**：请到 [GitHub Releases](https://github.com/KASELFT/Fallout76-Automated-Fishing/releases/latest) 下载 `Automated-Fishing-portable-win64.zip`（仓库内也保存在 `dist/Automated-Fishing-portable-win64.zip`）。已内置 Python 运行环境、NumPy、OpenCV、pywin32、咬钩模型、识别模板和 OCR 脚本。其他用户只需解压后双击 `run.bat`，**不需要安装 Python，也不需要执行 pip install，也不需要 exe**；仍需要安装游戏与 BetterFishing 模组。
+> 📦 **免安装便携版（Portable / No install）**：请到 [GitHub Releases](https://github.com/KASELFT/Fallout76-Automated-Fishing/releases/latest) 下载 `Automated-Fishing-portable-win64.zip`（仓库内也保存在 `dist/Automated-Fishing-portable-win64.zip`）。已内置 Python 运行环境、NumPy、OpenCV、pywin32、咬钩模型、识别模板和 OCR 脚本。其他用户只需解压后双击 `run.bat`，**不需要安装 Python，也不需要执行 pip install，也不需要 exe**；仍需要安装游戏与 BetterFishing 模组。便携版 `run.bat` 会自动把内置 `python.exe` 的完整性级别设为 Medium，避免解压到 Downloads 等低完整性目录后 Windows UIPI 静默拦截按键输入。
 
 > 🧩 **模组依赖（当前版本）**：当前版本**必须安装 BetterFishing 模组**才能正常使用小游戏跟球功能；后续版本计划开发 **原版（Vanilla）A/D 操控钓鱼** 支持，届时可不再依赖该模组（该功能尚未实现，请以未来版本说明为准）。
 
