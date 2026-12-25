@@ -430,6 +430,8 @@ def _draw_record_overlay(frame, state, prompts, dial, fish, ball, binfo,
                          bait_name, now, frame_no):
     """Draw analysis indices onto a 1280x720 copy for the recorded video."""
     small = cv2.resize(frame, (1280, 720), interpolation=cv2.INTER_AREA)
+    sx = 1280.0 / max(1, frame.shape[1])
+    sy = 720.0 / max(1, frame.shape[0])
     if binfo and binfo.get('state') == 'locked':
         try:
             lx, ly = int(binfo.get('x', 0)), int(binfo.get('y', 0))
@@ -438,16 +440,18 @@ def _draw_record_overlay(frame, state, prompts, dial, fish, ball, binfo,
         except Exception:
             pass
     elif dial is not None:
-        cx, cy, r = int(dial['cx'] * 0.5), int(dial['cy'] * 0.5), int(dial['r'] * 0.5)
+        cx = int(round(dial['cx'] * sx))
+        cy = int(round(dial['cy'] * sy))
+        r = int(round(dial['r'] * sx))
         cv2.circle(small, (cx, cy), r, (0, 255, 0), 2)
         cv2.drawMarker(small, (cx, cy), (0, 255, 0), cv2.MARKER_CROSS, 24, 2)
         if fish:
-            fx, fy = int(fish['x'] * 0.5), int(fish['y'] * 0.5)
+            fx, fy = int(round(fish['x'] * sx)), int(round(fish['y'] * sy))
             cv2.circle(small, (fx, fy), 10, (255, 0, 255), 2)
             cv2.putText(small, 'fish %.0f p=%.2f' % (fish['angle_deg'], fish['progress']),
                         (fx + 12, fy - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 0, 255), 2)
         if ball:
-            bx, by = int(ball['x'] * 0.5), int(ball['y'] * 0.5)
+            bx, by = int(round(ball['x'] * sx)), int(round(ball['y'] * sy))
             cv2.circle(small, (bx, by), 9, (255, 255, 0), 2)
     p = prompts or {}
     lines = []
@@ -704,10 +708,11 @@ def _draw_bobber_diff_view(bobber, state, now, frame_no):
         ok = bool(info.get('ok'))
         st = 'OK' if ok else 'FAIL'
         stcol = (0, 255, 0) if ok else (0, 80, 255)
-        cv2.putText(canvas, '%s  (%d,%d)  peak=%.1f  prom=%.1f  hits=%d' % (
+        cv2.putText(canvas, '%s (%d,%d) pk=%.1f pr=%.1f cmp=%.2f h=%d' % (
             st, px, py, info.get('peak', 0.0),
-            info.get('prominence', 0.0), info.get('hits', 0)),
-            (x0, y1 + fh_img + 20), cv2.FONT_HERSHEY_SIMPLEX, 0.43,
+            info.get('prominence', 0.0), info.get('compact', 0.0),
+            info.get('hits', 0)),
+            (x0, y1 + fh_img + 20), cv2.FONT_HERSHEY_SIMPLEX, 0.41,
             stcol, 1, cv2.LINE_AA)
         # zoomed ROI diff map
         rx0 = max(0, int(round(roi[0] * mw)))
@@ -735,10 +740,11 @@ def _draw_bobber_diff_view(bobber, state, now, frame_no):
     chosen = dbg.get('chosen')
     cl = dbg.get('cluster')
     if cl:
-        cv2.putText(canvas, 'CHOSEN VOTE: %s  (%d/3)  @ (%d,%d)' % (
+        cv2.putText(canvas, 'CHOSEN VOTE: %s  (%d/3%s)  @ (%d,%d)' % (
             chosen, cl.get('votes', 0),
+            ' strong single' if cl.get('single_strong') else '',
             int(round(cl['xy'][0])), int(round(cl['xy'][1]))),
-            (18, H - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.50,
+            (18, H - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.44,
             (0, 255, 0), 1, cv2.LINE_AA)
     else:
         cv2.putText(canvas, 'no majority cluster (need >=2 of 3)' +
@@ -882,15 +888,17 @@ def _write_fishing_snapshot(path, state, bobber, frame, frame_no, now,
                 continue
             col = {'BW': (255, 255, 0), 'EXP': (0, 220, 255),
                    'NEG': (255, 0, 255)}[short]
-            cv2.putText(canvas, '%s (%d,%d) peak=%.1f prom=%.1f %s' % (
+            cv2.putText(canvas, '%s (%d,%d) peak=%.1f prom=%.1f cmp=%.2f %s' % (
                 short, info['xy'][0], info['xy'][1], info.get('peak', 0.0),
-                info.get('prominence', 0.0), 'OK' if info.get('ok') else 'FAIL'),
+                info.get('prominence', 0.0), info.get('compact', 0.0),
+                'OK' if info.get('ok') else 'FAIL'),
                 (20, yy), cv2.FONT_HERSHEY_SIMPLEX, 0.40, col, 1, cv2.LINE_AA)
             yy += 18
         cl = dbg.get('cluster')
         if cl:
-            cv2.putText(canvas, 'VOTE %d/3 %s @(%d,%d)' % (
-                cl['votes'], '+'.join(cl['names']),
+            cv2.putText(canvas, 'VOTE %d/3%s %s @(%d,%d)' % (
+                cl['votes'], ' STRONG' if cl.get('single_strong') else '',
+                '+'.join(cl['names']),
                 int(round(cl['xy'][0])), int(round(cl['xy'][1]))),
                 (20, yy), cv2.FONT_HERSHEY_SIMPLEX, 0.42,
                 (0, 255, 0), 1, cv2.LINE_AA)
@@ -2002,8 +2010,10 @@ def main():
                 cap.set_region(None)
                 fast_rect = None
                 continue
+            recording_now = bool(args.record_video or args.record_model_view)
             if (state == 'MINIGAME' and cached_dial is not None and
                     fast_rect is None and not is_fast_frame and
+                    not recording_now and
                     fish is not None and full_shape is not None):
                 r_ = float(cached_dial['r'])
                 cxf = float(cached_dial['cx'])

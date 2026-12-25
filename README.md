@@ -40,6 +40,21 @@
 
 ## 演示视频
 
+### 最新原版模式实拍素材（当前版本）
+
+- [完整游戏画面实拍：抛竿 → 浮漂锁定 → 原版 A/D 扇形小游戏 → 钓获并自动继续](docs/media/vanilla_demo_full.mp4)
+- [浮漂咬钩模型视图实拍（灰度中心圆盘、5 帧历史、模型指数）](docs/media/vanilla_demo_model.mp4)
+
+![原版钓鱼等待界面实拍](docs/media/demo_fishing_waiting.png)
+
+![原版 A/D 扇形小游戏实拍](docs/media/demo_vanilla_minigame.png)
+
+![浮漂咬钩模型输入视图实拍](docs/media/demo_bobber_model.png)
+
+以上素材采集自 2560×1440 游戏画面：完整实拍视频为 1280×720 全画面 + 分析标注；小游戏画面叠加了圆盘/鱼位置标记，模型视图展示咬钩模型实际看到的中心灰度圆盘和 5 帧历史。
+
+### 历史演示
+
 - [完整游戏画面 + 分析指数（1次成功钓鱼片段）](docs/media/three_cycles_full.mp4)
 - [模型视野（仅中心圆盘灰度输入、5 帧历史与模型指数）](docs/media/three_cycles_model.mp4)
 

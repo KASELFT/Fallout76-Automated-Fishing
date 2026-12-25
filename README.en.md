@@ -38,6 +38,21 @@ It captures the game window, recognizes the fishing UI state from screen pixels,
 
 ## Demo Videos
 
+### Latest vanilla-mode live captures (current version)
+
+- [Full game view: cast → bobber lock → vanilla A/D wedge minigame → catch and auto-continue](docs/media/vanilla_demo_full.mp4)
+- [Bobber bite-model view (grayscale center disk, 5-frame history, model indices)](docs/media/vanilla_demo_model.mp4)
+
+![Vanilla fishing waiting UI](docs/media/demo_fishing_waiting.png)
+
+![Vanilla A/D wedge minigame](docs/media/demo_vanilla_minigame.png)
+
+![Bobber bite-model input view](docs/media/demo_bobber_model.png)
+
+Captured live from a 2560×1440 game client: the full video is 1280×720 with analysis overlay; the minigame frame marks the dial/fish position, and the model view shows the grayscale center disk and 5-frame history used by the bite model.
+
+### Earlier demos
+
 - [Full game view + analysis indices (1 successful catch clip)](docs/media/three_cycles_full.mp4)
 - [Model view only (center grayscale disk, 5-frame history, model indices)](docs/media/three_cycles_model.mp4)
 

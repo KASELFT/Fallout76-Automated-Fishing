@@ -1591,8 +1591,29 @@ class BobberTracker:
             base = float(np.median(reg))
             mad = float(np.median(np.abs(reg - base))) + 1.0
             prominence = (float(mx) - base) / mad
+            # Response compactness: a real bobber is a small round blob, while
+            # water-wave bands are long horizontal streaks.  Measure the aspect
+            # ratio and fill of the half-height response around the peak.
+            compact = 0.05
+            try:
+                xa = max(0, int(cx) - 48); xb = min(sw, int(cx) + 49)
+                ya = max(0, int(cy) - 48); yb = min(sh, int(cy) + 49)
+                sub = med[ya:yb, xa:xb]
+                thr_c = base + 0.45 * (float(mx) - base)
+                binm = (sub >= thr_c).astype(np.uint8)
+                nc, lb_, st_, _ce = cv2.connectedComponentsWithStats(binm, 8)
+                lc = int(lb_[int(cy) - ya, int(cx) - xa]) if binm.size else 0
+                if lc > 0:
+                    wc = float(st_[lc, cv2.CC_STAT_WIDTH])
+                    hc = float(st_[lc, cv2.CC_STAT_HEIGHT])
+                    ac = float(st_[lc, cv2.CC_STAT_AREA])
+                    aspect = min(wc, hc) / max(1.0, max(wc, hc))
+                    fill = ac / max(1.0, wc * hc)
+                    compact = max(0.05, min(1.0, aspect * (0.5 + 0.5 * fill)))
+            except Exception:
+                compact = 0.05
             ok = not (hits < max(3, len(stack) - 2) or
-                      mx < 6.0 or prominence < 2.5)
+                      mx < 6.0 or prominence < 2.5 or compact < 0.20)
             # Keep the visual check map for the live snapshot.
             mmax = float(med.max()) if med.size else 0.0
             if mmax > 1e-3:
@@ -1602,17 +1623,21 @@ class BobberTracker:
             dbg_reps[name] = {
                 'xy': [int(cx), int(cy)], 'peak': round(float(mx), 2),
                 'prominence': round(float(prominence), 2),
+                'compact': round(float(compact), 2),
                 'hits': int(hits), 'ok': bool(ok), 'map': map_u8,
             }
             if not ok:
                 continue
-            score = float(mx) * (0.6 + prominence) + 0.8 * float(mx) * hits
+            # Use noise-normalized prominence * compactness (NOT raw peak,
+            # which is incomparable across the three luminance transforms:
+            # exposure/negative can amplify water waves by 2-3x).
+            score = max(0.5, float(prominence)) * float(compact)
             if best is None or score > best[0]:
                 best = (score, cx, cy, name, float(mx), prominence)
         # Multi-representation voting: peaks from different representations
         # that are close together belong to the same physical landing point.
-        # Require a 2-of-3 majority (most votes wins); a single representation
-        # with a higher raw peak must not override two agreeing ones.
+        # Votes are weighted by confidence (prominence * compactness) so two
+        # correlated noisy wave streaks cannot beat one clean compact bobber.
         cluster = self._vote_diff_peaks(dbg_reps, sw)
         self.last_diff_debug = {
             'roi': [round(float(v), 3) for v in self.roi],
@@ -1643,12 +1668,13 @@ class BobberTracker:
             if not info or not info.get('ok'):
                 continue
             xy = info.get('xy') or [0, 0]
-            q = max(1.0, float(info.get('peak', 0.0)) *
-                    (0.6 + max(0.0, float(info.get('prominence', 0.0)))))
+            prom = max(0.0, float(info.get('prominence', 0.0)))
+            comp = max(0.05, float(info.get('compact', 0.5)))
+            q = max(0.5, prom) * comp
             pts.append({'name': name, 'x': float(xy[0]), 'y': float(xy[1]),
                         'q': q, 'peak': float(info.get('peak', 0.0)),
-                        'prominence': float(info.get('prominence', 0.0))})
-        if len(pts) < 2:
+                        'prominence': prom, 'compact': comp})
+        if not pts:
             return None
         dist_thr = max(20.0, 0.026 * float(sw))  # ~33 px at 1280
         pts.sort(key=lambda p: p['q'], reverse=True)
@@ -1676,17 +1702,36 @@ class BobberTracker:
                 best_c['sq'] += p['q']
                 best_c['peak_sum'] += p['peak']
                 best_c['prom_sum'] += p['prominence']
-        clusters.sort(key=lambda c: (len(c['names']), c['sq']), reverse=True)
+        clusters.sort(key=lambda c: c['sq'], reverse=True)
         top = clusters[0]
-        if len(top['names']) < 2:
+        multi = [c for c in clusters if len(c['names']) >= 2]
+        chosen = None
+        if len(top['names']) >= 2:
+            chosen = top
+        else:
+            second = clusters[1] if len(clusters) > 1 else None
+            second_sq = second['sq'] if second else 0.0
+            # Usually require >=2 agreeing representations.  Exception: a
+            # single representation can win only if it is decisively stronger
+            # (>=1.5x) than the runner-up AND has meaningful absolute quality;
+            # this prevents noisy exposure/negative wave bands from outvoting
+            # one clean compact black/white bobber (2 votes vs 1).
+            if top['sq'] >= max(4.0, 1.5 * second_sq):
+                chosen = top
+            elif multi:
+                chosen = max(multi, key=lambda c: (len(c['names']), c['sq']))
+            elif top['sq'] >= 4.0:
+                chosen = top
+        if chosen is None:
             return None
-        n = len(top['names'])
+        n = len(chosen['names'])
         return {
-            'xy': [top['sx'] / top['sq'], top['sy'] / top['sq']],
-            'names': top['names'], 'votes': n,
-            'peak': top['peak_sum'] / n,
-            'prominence': top['prom_sum'] / n,
-            'score': top['sq'],
+            'xy': [chosen['sx'] / chosen['sq'], chosen['sy'] / chosen['sq']],
+            'names': chosen['names'], 'votes': n,
+            'peak': chosen['peak_sum'] / n,
+            'prominence': chosen['prom_sum'] / n,
+            'score': chosen['sq'],
+            'single_strong': bool(n == 1),
         }
 
     def _template_lock(self, stack, ds):
