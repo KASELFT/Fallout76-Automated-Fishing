@@ -4,6 +4,8 @@
 
 > 🖥️ **Fullscreen Supported**: works in **windowed, borderless fullscreen and exclusive fullscreen** modes, with verified common resolutions including 1280×720, 1600×900, 1920×1080, 2560×1440, 3200×1800 and 3840×2160. High-speed fullscreen capture is used automatically with a `PrintWindow` black-frame fallback; the startup menu also offers Auto / Exclusive-fullscreen-compatible / Desktop-capture-only modes.
 
+> 📦 **Portable / No-install build**: `dist/Automated-Fishing-portable-win64.zip` bundles the embedded Python runtime, NumPy, OpenCV, pywin32, bite model, templates and OCR script. Extract and double-click `run.bat`; **no Python installation, pip install or exe is required**. The game and BetterFishing mod are still required.
+
 > ⚠️ **Disclaimer**: This is an external screen-vision + simulated input tool. It does not read/write game memory or inject DLLs.
 > Using automation scripts in Fallout 76 may violate Bethesda's Terms of Service and could lead to account penalties — use at your own risk.
 > This is a personal open-source project; issues and PRs are welcome on GitHub.
@@ -129,6 +131,79 @@ python -m pip install -r requirements.txt
 ```
 
 Dependencies: `numpy`, `opencv-python-headless`, `pywin32`.
+
+---
+
+## Required Mod: BetterFishing
+
+This project does **not** include or redistribute the BetterFishing mod. Install it yourself from Nexus Mods.
+
+| Item | Details |
+|---|---|
+| Name | **BetterFishing - Relax and Catch More Fish** |
+| Source | Nexus Mods #3231 by owlyyy — https://www.nexusmods.com/fallout76/mods/3231 |
+| Type | Fallout 76 `.ba2` archive mod (normally copy into `Data` and register in `Fallout76Custom.ini`; no script extender required) |
+| Purpose | Makes the fishing minigame easier and more relaxing: fish move slower and more predictably, with fewer sudden erratic movements; its improved dial provides the pointer "ball" (`Dot_mc`) pulled from the center |
+| Why this script needs it | Fish detection, dial localization and pointer-ball control are tuned for BetterFishing's improved dial/ball mechanics; the minigame may not work correctly without it |
+
+> Mod features, versions and licensing are governed by the Nexus Mods page. All rights belong to owlyyy; follow the mod page terms and Bethesda's Terms of Service.
+
+### Manual Installation (Recommended)
+
+Fully exit the game before installing.
+
+1. **Download the mod**
+   - Open [BetterFishing - Relax and Catch More Fish (Nexus #3231)](https://www.nexusmods.com/fallout76/mods/3231?tab=files);
+   - Choose the current main file and download manually;
+   - Extract the downloaded archive with 7-Zip / WinRAR.
+
+2. **Copy the `.ba2` into the game's `Data` folder**
+   - The archive usually contains a folder such as `ba2 version` with `BetterFishing.ba2` (if the current version ships multiple `.ba2` files, follow the archive's own readme);
+   - Copy the `.ba2` file(s) into the game's `Data` folder, typically:
+     ```text
+     ...\steamapps\common\Fallout76\Data\
+     ```
+     or `<your Fallout76 install folder>\Data\`.
+   - Do **not** copy it into `Documents\My Games\Fallout 76` — that folder is for the INI configuration.
+   - Result:
+     ```text
+     <game install folder>\Data\BetterFishing.ba2
+     ```
+
+3. **Register the BA2 in `Fallout76Custom.ini`**
+   - File path:
+     ```text
+     %USERPROFILE%\Documents\My Games\Fallout 76\Fallout76Custom.ini
+     ```
+   - If the file does **not** exist, create it (make sure it is not `.txt`) with:
+     ```ini
+     [Archive]
+     sResourceArchive2List = BetterFishing.ba2
+     ```
+   - If the file **already exists** and has `sResourceArchive2List = ...`, do not add a duplicate line/section; append at the end of that existing line:
+     ```ini
+     sResourceArchive2List = ExistingMod.ba2, BetterFishing.ba2
+     ```
+   - If it exists but has no `[Archive]` section, append:
+     ```ini
+     [Archive]
+     sResourceArchive2List = BetterFishing.ba2
+     ```
+   - Use English commas to separate multiple `.ba2` files; if this BetterFishing version ships several `.ba2` files, list all of them.
+   - The key is `sResourceArchive2List` (not the Fallout 4 key `sResourceArchiveList2`; a wrong key is a common reason the mod does not load).
+   - Back up your existing `Fallout76Custom.ini` first.
+
+4. **Verify**
+   - Launch the game and enter fishing mode; the minigame should show BetterFishing's improved dial with the center pointer ball;
+   - Then start this tool's `run.bat` (source or bat portable build).
+
+5. **Uninstall**
+   - Exit the game;
+   - Delete `<game install folder>\Data\BetterFishing.ba2`;
+   - Remove `BetterFishing.ba2` from `sResourceArchive2List` in `Fallout76Custom.ini` (or restore your backup);
+   - Restart the game.
+
+> Microsoft Store / Xbox versions may live under protected WindowsApps folders; manual `Data` + INI installation may be restricted there. Steam/writable installs are easiest. Vortex or other mod managers can also be used, but verify that `BetterFishing.ba2` ends up in `Data` and `sResourceArchive2List` is written in `Fallout76Custom.ini`.
 
 ---
 

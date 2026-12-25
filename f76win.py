@@ -6,8 +6,24 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.wintypes as wt
+import os
+import sys
 import time
 import numpy as np
+
+# Portable/embedded Python: make pywin32's pywintypes DLLs discoverable even
+# without running pywin32's post-install bootstrap.
+try:
+    _here = os.path.dirname(os.path.abspath(__file__))
+    for _cand in (
+            os.path.join(_here, 'python', 'Lib', 'site-packages', 'pywin32_system32'),
+            os.path.join(sys.prefix, 'Lib', 'site-packages', 'pywin32_system32'),
+            os.path.join(_here, 'pywin32_system32')):
+        if os.path.isdir(_cand):
+            os.add_dll_directory(_cand)
+except Exception:
+    pass
+
 import win32con
 import win32gui
 import win32ui

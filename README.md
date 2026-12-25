@@ -4,6 +4,8 @@
 
 > 🖥️ **全屏支持（Fullscreen Supported）**：支持 **窗口 / 无边框全屏 / 独占全屏** 模式，覆盖 1280×720、1600×900、1920×1080、2560×1440、3200×1800、3840×2160 等常见分辨率。全屏下自动使用高速抓屏，遇到黑帧自动切换 `PrintWindow`，并在启动菜单提供“自动 / 独占全屏兼容 / 仅桌面抓屏”三种模式。
 
+> 📦 **免安装便携版（Portable / No install）**：`dist/Automated-Fishing-portable-win64.zip` 已内置 Python 运行环境、NumPy、OpenCV、pywin32、咬钩模型、识别模板和 OCR 脚本。其他用户只需解压后双击 `run.bat`，**不需要安装 Python，也不需要执行 pip install，也不需要 exe**；仍需要安装游戏与 BetterFishing 模组。
+
 > ⚠️ **免责声明**：本项目是外部屏幕视觉 + 键鼠模拟工具，不读写游戏内存、不注入 DLL。
 > 在《辐射76》中使用自动化脚本可能违反 Bethesda 服务条款，存在账号处罚风险，请自行判断与承担。
 > 本项目为个人维护的开源项目，欢迎在 GitHub 提交 issue / PR。
@@ -82,6 +84,7 @@
   - 短暂下沉、小波浪、假咬钩上下浮动不触发；模型缺失或 `--no-bite-model` 时回退纯规则。
   - 鱼饵视频（暗水/金黄色亮水真/假咬钩）已用于训练并重复增强 5 倍，训练 300 轮。
 - 按 E 提竿后若未进入小游戏会自动补按一次 E（并留出游戏切换延迟避免重复按键）。
+- **奖励界面识别与钓获记录**：不新增提示模板，直接检测左上角黑色鱼名标签条（如 `★★★ 石斑蝾螈`），钓上鱼后立即按 E 继续，不再等待圆盘慢慢收起或旧超时逻辑；同时后台调用 Windows 内置 OCR 识别鱼名，把“时间 + 鱼名”追加记录到项目根目录 `caught_fish.txt`（UTF-8，制表符分隔；文件已加入 `.gitignore`）。按一次未生效时 0.7 秒后最多补按一次。
 - **小游戏闭环高速跟球**：
   - 识别圆盘、红色轮廓鱼图标、指针球；鱼靠近圆心时用红色轮廓 + 金色鱼身校验；
   - 小游戏阶段只抓取轮盘局部区域（4K/高分辨率再降采样检测），近邻搜索失败时自动全轮盘找回指针球；
@@ -90,6 +93,12 @@
   - 球超过 `0.86R` 自动进入贴墙回收目标 `0.55R`，目标半径跟随鱼的实际半径并限制在安全范围；
   - 鼠标位移由高频率线程平滑分步释放；鱼进度 ≥0.95 时持续检查圆盘，成功后只按一次 E 继续。
 - **自动调试轨迹**：默认记录每帧小游戏坐标、目标/误差/控制量/鼠标输出到 `local_artifacts/trace/<时间戳>/trace.jsonl`，并保存对应轮盘截图 `frames/*.jpg`；只保留最近 3 个会话，可用 `--no-trace` 关闭。
+- **钓获日志**：每次成功钓到鱼，将系统时间与 OCR 识别出的鱼名写入根目录 `caught_fish.txt`，例如：
+  ```text
+  时间	鱼
+  2025-01-01 12:00:00	石斑蝾螈
+  ```
+  OCR 使用 Windows 自带的 `Windows.Media.Ocr`（通过 PowerShell 调用），不需要额外安装 OCR 库；未安装中文 OCR 语言包时鱼名可能记为“未识别”。
 - **录像与数据记录**：
   - `--record-video`：完整游戏画面 + 分析指数录像；
   - `--record-model-view`：只录模型视野（中心灰度圆盘、5 帧历史、指数）；
@@ -141,18 +150,102 @@ python -m pip install -r requirements.txt
 
 ---
 
+## 必须安装的模组：BetterFishing
+
+本项目**不包含、不分发** BetterFishing 模组的文件，需要用户自行从 Nexus Mods 下载安装。
+
+| 项目 | 内容 |
+|---|---|
+| 名称 | **BetterFishing - Relax and Catch More Fish** |
+| 来源 | Nexus Mods #3231（作者 owlyyy）<br>https://www.nexusmods.com/fallout76/mods/3231 |
+| 类型 | 《辐射76》`.ba2` 资源包模组（通常只需复制到 `Data` 并写入 `Fallout76Custom.ini`，不需要脚本扩展器） |
+| 作用 | 让钓鱼小游戏更轻松：鱼的动作更慢、更可预测，减少突然乱动；其改进后的钓鱼轮盘提供从圆心拉出的指针“球”（`Dot_mc`）机制 |
+| 为什么本脚本需要它 | 本项目的红圈鱼识别、轮盘定位和小游戏跟球控制是针对 BetterFishing 改进后的轮盘/指针球机制调校的；未安装该模组时，小游戏阶段可能无法正常工作 |
+
+> 模组的功能细节、版本更新和授权以 Nexus Mods 页面为准；版权归原作者 owlyyy 所有，请遵守其页面授权说明与 Bethesda 服务条款。
+
+### 手动安装步骤（推荐）
+
+安装前请先**完全退出游戏**。
+
+1. **下载模组**
+   - 打开 [BetterFishing - Relax and Catch More Fish (Nexus #3231)](https://www.nexusmods.com/fallout76/mods/3231?tab=files)；
+   - 选择当前主文件手动下载（Download manually）；
+   - 用 7-Zip / WinRAR 解压下载的压缩包。
+
+2. **找到 `.ba2` 文件并复制到游戏 Data 目录**
+   - 压缩包内通常有 `ba2 version` 之类的目录，里面是 `BetterFishing.ba2`（如果当前版本有多个 `.ba2`，以压缩包里的说明为准）；
+   - 把 `.ba2` 文件复制到游戏安装目录下的 `Data` 文件夹。Steam 版默认类似：
+     ```text
+     ...\steamapps\common\Fallout76\Data\
+     ```
+     如果 Steam 库安装在自定义位置，把 `<SteamLibrary>` 替换成你的实际 Steam 库路径：
+     ```text
+     <SteamLibrary>\steamapps\common\Fallout76\Data\
+     ```
+     注意：不是 `Documents\My Games\Fallout 76`；那里放的是配置文件。
+   - 复制完成后应能看到：
+     ```text
+     <游戏安装目录>\Data\BetterFishing.ba2
+     ```
+
+3. **在 `Fallout76Custom.ini` 中注册 BA2**
+   - 配置文件路径：
+     ```text
+     %USERPROFILE%\Documents\My Games\Fallout 76\Fallout76Custom.ini
+     ```
+     （通常是 `C:\Users\<用户名>\Documents\My Games\Fallout 76\Fallout76Custom.ini`）
+   - **如果该文件不存在**：新建一个文本文件，改名为 `Fallout76Custom.ini`（确保不是 `.txt`），内容写入：
+     ```ini
+     [Archive]
+     sResourceArchive2List = BetterFishing.ba2
+     ```
+   - **如果该文件已存在**：
+     - 已有 `sResourceArchive2List = ...` 这一行时，不要新建重复行或重复 `[Archive]`，直接在原行末尾追加：
+       ```ini
+       sResourceArchive2List = 原有模组.ba2, BetterFishing.ba2
+       ```
+     - 如果文件里没有 `[Archive]` 段，则在文件末尾追加：
+       ```ini
+       [Archive]
+       sResourceArchive2List = BetterFishing.ba2
+       ```
+   - 多个 `.ba2` 模组时用英文逗号分隔；加载顺序通常按列表从左到右。如果当前 BetterFishing 版本包含多个 `.ba2`，把文件名全部写进这一行。
+   - 注意是 `sResourceArchive2List`，不是旧版《辐射4》常见的 `sResourceArchiveList2`（写错常见表现为模组不生效）。
+   - 保存为 ANSI 或 UTF-8 均可，建议先备份原 `Fallout76Custom.ini`。
+
+4. **验证是否安装成功**
+   - 启动游戏，靠近水面进入钓鱼状态；
+   - 进入小游戏时观察轮盘是否为 BetterFishing 的改进轮盘（可从圆心拉出指针球）；
+   - 确认游戏正常启动、没有出现资源加载错误；
+   - 然后运行本项目的 `run.bat`（源码版或免安装 bat 便携版均可）。
+
+5. **卸载方法**
+   - 退出游戏；
+   - 删除 `<游戏安装目录>\Data\BetterFishing.ba2`；
+   - 从 `Fallout76Custom.ini` 的 `sResourceArchive2List` 中删除 `BetterFishing.ba2`（如果之前有备份，直接恢复备份）；
+   - 重新启动游戏。
+
+> 说明：Fallout 76 的 Microsoft Store / Xbox 版游戏目录可能受 WindowsApps 权限保护，手动放入 `Data` 和编辑配置可能受限；Steam 或其他可写安装目录版本最容易安装。使用 Vortex 等模组管理器也可以，但请确认管理器最终把 `BetterFishing.ba2` 写入 `Data` 并在 `Fallout76Custom.ini` 中生成了 `sResourceArchive2List`。
+
+---
+
 ## 使用方法
 
 1. 启动游戏，进入钓鱼状态（靠近水面按提示进入钓鱼模式）。
-2. 双击 `run.bat`，命令行先显示 **Automated-Fishing** 立体字与免责声明，再选择：
-   - `1` 我同意免责声明 —— 只使用一种鱼饵：选择普通/改良/卓越；当前不是该鱼饵时会自动按 D 切换，用完后停止
-   - `2` 我同意免责声明 —— 多种鱼饵组合：直接选择组合
+2. 双击 `run.bat`，命令行先显示 **Automated-Fishing** 立体字与免责声明，然后必须先完成许可协议确认（直接回车不会继续）：
+   - `1` 我已阅读、理解并同意以上免责声明
+   - `2` 不同意并退出
+   同意后进入功能菜单：
+   - `1` 只使用一种鱼饵：选择普通/改良/卓越；当前不是该鱼饵时会自动按 D 切换，用完后停止
+   - `2` 多种鱼饵组合：直接选择组合
      - `1` 普通 + 改良
      - `2` 普通 + 卓越
      - `3` 改良 + 卓越
      - `4` 普通 + 改良 + 卓越（默认）
      - 当前不在组合内会自动切换到组合内鱼饵；某种用完后按顺序切换；全部用完停止
-   - `3` 不同意免责声明 —— 退出
+   - `3` 查看钓鱼记录（读取根目录 `caught_fish.txt`，显示最近记录后可返回菜单）
+   - `4` 退出
    随后选择画面模式：`1` 自动抓屏（窗口/无边框全屏/全屏通用，推荐）、`2` 独占全屏兼容（PrintWindow）、`3` 仅桌面抓屏。
    也可以直接命令行传参：
    ```bat
@@ -251,7 +344,9 @@ Fallout76AutoFish/
 ├─ autofish.py              # 主程序：状态机、热键、输入控制、自检
 ├─ f76_vision.py            # 视觉识别：提示条、鱼饵名称/不足提示、圆盘、鱼、指针球、浮漂跟踪
 ├─ f76win.py                # Win32 捕获（窗口/全屏 BitBlt + 黑帧 PrintWindow 回退）与 SendInput 键鼠
-├─ templates/               # UI 模板：提示条、三种鱼饵名称、鱼饵不足提示
+├─ templates/               # UI 模板：抛竿/卷线提示、三种鱼饵名称、鱼饵不足提示
+├─ win_ocr.py               # Windows 内置 OCR 调用与鱼名清理
+├─ tools/win_ocr.ps1        # Windows.Media.Ocr PowerShell 脚本（钓获截图识别）
 ├─ ml/                      # 灰度咬钩模型：特征/训练/采集脚本 + 已训练权重 bite_model.npz
 ├─ docs/
 │  ├─ game-analysis.md      # 游戏文件/界面分析记录

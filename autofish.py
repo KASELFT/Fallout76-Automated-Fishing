@@ -37,13 +37,21 @@ import cv2
 import numpy as np
 
 from f76_vision import Vision, BobberTracker
+from win_ocr import windows_ocr, clean_fish_name
 from f76win import (
     WindowCapture, find_game_window, get_client_geometry, is_foreground,
     key_pressed, key_down, key_up, tap_key, move_mouse_abs, move_mouse_to,
     move_mouse_rel, set_cursor_pos,
 )
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+if getattr(sys, 'frozen', False):
+    # PyInstaller portable exe: writable files/logs beside the exe; bundled
+    # resources (templates, model weights, OCR script) in _MEIPASS/_internal.
+    BASE_DIR = os.path.dirname(os.path.abspath(sys.executable))
+    RES_DIR = getattr(sys, '_MEIPASS', BASE_DIR)
+else:
+    BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+    RES_DIR = BASE_DIR
 
 
 def _display_path(p):
@@ -864,9 +872,15 @@ def main():
     ap.add_argument('--hook-cooldown', type=float, default=0.75, help='两次提竿按键最小间隔秒')
     ap.add_argument('--menu', action='store_true',
                     help='启动时交互选择鱼饵模式（run.bat 调用；在 Python 内显示中文菜单）')
+    ap.add_argument('--check', action='store_true',
+                    help='检查运行环境与内置资源（模板/咬钩模型/OCR脚本）后退出')
     ap.add_argument('--self-test', action='store_true', help='用内置合成样本自检视觉算法')
     ap.add_argument('--analyze', metavar='IMAGE', help='离线分析一张截图并输出标注图')
     args = ap.parse_args()
+
+    if (getattr(sys, 'frozen', False) and len(sys.argv) == 1 and
+            not args.analyze and not args.self_test):
+        args.menu = True
 
     if args.menu:
         # Chinese interactive menu + disclaimer kept in Python (batch files are
@@ -933,18 +947,67 @@ def main():
         print(' 平衡、影响其他玩家或违反游戏服务条款的行为。')
         print(' 使用本工具可能导致账号警告、封禁、数据异常或其他损失，所有风险由使用者')
         print(' 自行承担，作者不承担任何直接或间接责任。')
-        print(' 选择 1 或 2 即表示你已阅读、理解并同意以上免责声明。')
+        print(' 完成许可协议确认后，下一步才可选择钓鱼功能。')
         print('=' * 72)
-        print('  1. 我同意免责声明 —— 只使用一种鱼饵（当前不是该鱼饵会自动切换；用完停止）')
-        print('  2. 我同意免责声明 —— 多种鱼饵组合（当前不在组合内会自动切换；用完切换下一种）')
-        print('  3. 不同意免责声明 —— 退出')
-        print('=' * 72)
-        m = _menu_ask('请选择 [1/2/3]（直接回车=1）: ', '1')
-        if m == '3':
+        print(' 许可协议确认（必须明确选择同意或不同意）：')
+        print('   1. 我已阅读、理解并同意以上免责声明')
+        print('   2. 不同意并退出')
+        while True:
+            try:
+                ans = input('请选择 [1/2]（直接回车不会继续，必须输入）: ').strip()
+            except EOFError:
+                ans = '2'
+            if ans in ('1', '2'):
+                break
+            print('  请输入 1 或 2。')
+        if ans == '2':
             print('你选择了不同意免责声明，程序退出。')
             return 0
-        if m not in ('1', '2'):
-            m = '1'
+
+        def _show_fish_records():
+            path = os.path.join(BASE_DIR, 'caught_fish.txt')
+            print('')
+            print('=' * 72)
+            print(' 钓鱼记录（caught_fish.txt）')
+            print('=' * 72)
+            if not os.path.isfile(path):
+                print(' 暂无钓鱼记录。')
+                return
+            try:
+                lines = open(path, encoding='utf-8').read().splitlines()
+                if not lines:
+                    print(' 暂无记录。')
+                    return
+                if len(lines) > 102:
+                    print(' ...仅显示最近 100 条（共 %d 行）...' % len(lines))
+                    lines = lines[:1] + lines[-100:]
+                for ln in lines:
+                    print(' ' + ln)
+            except Exception as ex:
+                print(' 读取钓鱼记录失败:', ex)
+
+        while True:
+            print('')
+            print(' 请选择功能：')
+            print('    1. 只使用一种鱼饵（当前不是该鱼饵会自动切换；用完停止）')
+            print('    2. 多种鱼饵组合（当前不在组合内会自动切换；用完切换下一种）')
+            print('    3. 查看钓鱼记录')
+            print('    4. 退出')
+            m = _menu_ask('请选择 [1/2/3/4]（直接回车=1）: ', '1')
+            if m == '3':
+                _show_fish_records()
+                try:
+                    input('按回车返回功能菜单...')
+                except EOFError:
+                    pass
+                continue
+            if m in ('4', '退出', 'exit', 'quit', 'q'):
+                print('程序退出。')
+                return 0
+            if m in ('1', '2'):
+                break
+            print('  请输入 1、2、3 或 4。')
+
         if m == '2':
             print('')
             print('  请选择鱼饵组合：')
@@ -996,7 +1059,22 @@ def main():
             'screen': '仅桌面抓屏'}[args.capture_mode])
         print('')
 
-    template_dir = os.path.join(BASE_DIR, 'templates')
+    template_dir = os.path.join(RES_DIR, 'templates')
+
+    if args.check:
+        try:
+            vv = Vision(template_dir)
+            bb = BobberTracker()
+            mp = os.path.join(RES_DIR, 'ml', 'weights', 'bite_model.npz')
+            model_ok = bool(os.path.isfile(mp) and bb.load_bite_model(mp))
+            ps_ok = os.path.isfile(os.path.join(RES_DIR, 'tools', 'win_ocr.ps1'))
+            print('CHECK: templates=%d model=%s ocr_script=%s' % (
+                len(vv.templates), model_ok, ps_ok))
+            print('CHECK', 'PASS' if (model_ok and ps_ok) else 'FAIL')
+            return 0 if (model_ok and ps_ok) else 1
+        except Exception as ex:
+            print('CHECK FAIL:', ex)
+            return 1
 
     if args.analyze:
         return offline_analyze(args.analyze, template_dir, args.ui_scale)
@@ -1009,6 +1087,40 @@ def main():
         print('找不到 Fallout76 窗口，请先启动游戏。')
         return 1
 
+    fish_log_path = os.path.join(BASE_DIR, 'caught_fish.txt')
+
+    def _record_caught_fish(crop, stamp):
+        """Background OCR of the reward fish label + append to root log file."""
+        try:
+            od = os.path.join(BASE_DIR, 'local_artifacts', 'ocr_tmp')
+            os.makedirs(od, exist_ok=True)
+            fn = os.path.join(od, 'fish_%s.png' % time.strftime('%Y%m%d_%H%M%S'))
+            # Windows OCR is most accurate around 160 px glyph height
+            if crop.shape[0] > 0 and abs(crop.shape[0] - 160) > 12:
+                sc = 160.0 / crop.shape[0]
+                ocr_img = cv2.resize(crop, None, fx=sc, fy=sc,
+                                     interpolation=cv2.INTER_CUBIC)
+            else:
+                ocr_img = crop
+            cv2.imwrite(fn, ocr_img)
+            raw = windows_ocr(fn)
+            name = clean_fish_name(raw) or '未识别'
+            new_file = not os.path.exists(fish_log_path)
+            with open(fish_log_path, 'a', encoding='utf-8') as f:
+                if new_file:
+                    f.write('时间\t鱼\n')
+                f.write('%s\t%s\n' % (stamp, name))
+            print('[%s] 钓获记录: %s → caught_fish.txt' % (stamp[11:], name))
+            try:
+                files = sorted(os.listdir(od))
+                for old in files[:-40]:
+                    if old.startswith('fish_') and old.endswith('.png'):
+                        os.remove(os.path.join(od, old))
+            except Exception:
+                pass
+        except Exception as ex:
+            print('钓获记录失败:', ex)
+
     v = Vision(template_dir)
     v.PROMPT_THRESHOLD = args.prompt_threshold
     bobber = BobberTracker()
@@ -1017,7 +1129,7 @@ def main():
     else:
         model_path = args.bite_model
         if model_path.strip().lower() in ('', 'auto'):
-            model_path = os.path.join(BASE_DIR, 'ml', 'weights', 'bite_model.npz')
+            model_path = os.path.join(RES_DIR, 'ml', 'weights', 'bite_model.npz')
         if os.path.isfile(model_path) and bobber.load_bite_model(model_path):
             print(' 咬钩小模型: 已加载 (%s)' % _display_path(model_path))
         else:
@@ -1193,6 +1305,10 @@ def main():
     bait_switch_deadline = 0.0
     bait_switch_next_press = 0.0
     bait_switch_retries = 0
+    bait_switch_press_count = 0
+    bait_switch_last_press = 0.0
+    reward_ocr_done = False
+    mg_success = False
     last_bait_log_time = 0.0
     bite_time = 0.0
     bite_presses = 0
@@ -1506,6 +1622,14 @@ def main():
             if dial is not None:
                 last_fishing_activity = now
 
+            # Reward screen: top-left dark fish-name strip ("★★★ 石斑蝾螈").
+            # Detect it for immediate E-continue and OCR logging.
+            reward_crop = None
+            if (mg_success and dial is None and
+                    (state in ('MINIGAME', 'OTHER') or
+                     pending_continue or now - last_minigame_seen < 4.0)):
+                reward_crop = v.find_reward_fish_label(frame)
+
             res = {'prompts': prompts, 'dial': dial, 'fish': fish, 'ball': ball}
             state_before = state
             binfo = None
@@ -1528,6 +1652,9 @@ def main():
             elif dial is not None:
                 new_state = 'MINIGAME'
                 last_minigame_seen = now
+            elif reward_crop is not None:
+                # Reward screen (caught-fish label detected)
+                new_state = 'OTHER'
             elif prompts['reel']:
                 new_state = 'BOBBERING'
             elif prompts['cast']:
@@ -1605,6 +1732,8 @@ def main():
                         last_dial_verify = now
                         mg_verify_until = 0.0
                         minigame_started = now
+                        reward_ocr_done = False
+                        mg_success = False
                     else:
                         mg_dial_miss_streak = 0
                         fast_ring_miss = 0
@@ -1641,6 +1770,8 @@ def main():
             # ---------- actions ----------
             if state == 'MINIGAME':
                 if fish is not None:
+                    if float(fish.get('progress', 0.0)) >= 0.95:
+                        mg_success = True
                     ang_now = fish['angle_deg']
                     if last_fish_angle is not None:
                         dt_a = now - last_fish_angle_time
@@ -2011,8 +2142,10 @@ def main():
                             else:
                                 bait_switch_target = target
                                 bait_switch_retries = 0
-                                bait_switch_deadline = now + 2.6
-                                bait_switch_next_press = now + 0.35
+                                bait_switch_press_count = 0
+                                bait_switch_last_press = 0.0
+                                bait_switch_deadline = now + 5.0
+                                bait_switch_next_press = now + 0.30
                                 bobber.appearance = None
                                 if bobber.auto_roi:
                                     bobber.roi = (0.06, 0.56, 0.99, 0.88)
@@ -2058,8 +2191,10 @@ def main():
                                     BAIT_LABEL[want_]))
                                 bait_switch_target = want_
                                 bait_switch_retries = 0
-                                bait_switch_deadline = now + 2.6
-                                bait_switch_next_press = now + 0.15
+                                bait_switch_press_count = 0
+                                bait_switch_last_press = 0.0
+                                bait_switch_deadline = now + 5.0
+                                bait_switch_next_press = now + 0.30
                                 bobber.appearance = None
                                 if bobber.auto_roi:
                                     bobber.roi = (0.06, 0.56, 0.99, 0.88)
@@ -2077,16 +2212,20 @@ def main():
                             print('[%.2f] 已切换到鱼饵: %s' % (now, BAIT_LABEL[bait_switch_target]))
                             bait_switch_target = None
                             bait_switch_retries = 0
+                            bait_switch_press_count = 0
                             bobber.appearance = None
                             bobber.clear_water_reference()
                             lure_learned = False
                             lure_attempts = 0
                             last_lure_learn = 0.0
                             last_cast = 0.0
-                            bait_cast_ready_at = now + 0.6
-                        elif now >= bait_switch_deadline:
-                            bait_switch_retries += 1
-                            if bait_switch_retries >= 3:
+                            bait_cast_ready_at = now + 0.8
+                        elif now >= bait_switch_next_press:
+                            # One press, then wait long enough for the game UI
+                            # and bait-name recognition to settle before the next
+                            # press.  Pressing every 0.45s caused double presses
+                            # (overshooting the target and looping forever).
+                            if bait_switch_press_count >= 6:
                                 print('[%.2f] 切换鱼饵到 %s 失败（当前: %s），停止自动钓鱼以免用错鱼饵' % (
                                     now, BAIT_LABEL.get(bait_switch_target, '未知'),
                                     BAIT_LABEL.get(cur_bait, '未知')))
@@ -2094,15 +2233,16 @@ def main():
                                 bait_halted = True
                                 mouse_driver.set_target(False)
                             else:
-                                print('[%.2f] 切换鱼饵超时（当前: %s），继续尝试切换到: %s' % (
-                                    now, BAIT_LABEL.get(cur_bait, '未知'),
+                                print('[%.2f] 按 D 切换鱼饵（第%d次）: 当前 %s → 目标 %s' % (
+                                    now, bait_switch_press_count + 1,
+                                    BAIT_LABEL.get(cur_bait, '未知'),
                                     BAIT_LABEL.get(bait_switch_target, '未知')))
-                                bait_switch_deadline = now + 2.6
-                                bait_switch_next_press = now + 0.15
-                        elif now >= bait_switch_next_press:
-                            if not args.dry_run:
-                                tap_key('D')
-                            bait_switch_next_press = now + 0.45
+                                if not args.dry_run:
+                                    tap_key('D')
+                                bait_switch_press_count += 1
+                                bait_switch_last_press = now
+                                # wait for UI + recognition to settle (>=1.0s)
+                                bait_switch_next_press = now + 1.0
                     elif msg_hit or bait_msg_active:
                         # popup still visible; wait for it to fade before casting
                         pass
@@ -2189,7 +2329,29 @@ def main():
                     # dial just disappeared -> reward / failure screen
                     pending_continue = True
                     continue_attempts = 0
-                if pending_continue and continue_attempts < 2:
+                if reward_crop is not None:
+                    # Fish caught: label bar visible -> record fish name/time
+                    # asynchronously and press E immediately instead of waiting
+                    # for the slow dial-close/continue fallback.
+                    if not reward_ocr_done:
+                        reward_ocr_done = True
+                        stamp = time.strftime('%Y-%m-%d %H:%M:%S')
+                        try:
+                            threading.Thread(
+                                target=_record_caught_fish,
+                                args=(reward_crop.copy(), stamp),
+                                daemon=True).start()
+                        except Exception as ex:
+                            print('启动钓获记录线程失败:', ex)
+                        print('[%.2f] 检测到钓获鱼名标签 → 记录鱼种/时间并立即按 E 继续' % now)
+                    if continue_attempts < 2 and now - last_continue > 0.7:
+                        last_continue = now
+                        continue_attempts += 1
+                        print('[%.2f] 钓获后立即按 E 继续' % now)
+                        if not args.dry_run:
+                            tap_key('E')
+                        pending_continue = False
+                elif pending_continue and continue_attempts < 2:
                     if now - last_minigame_seen < 0.45:
                         pass
                     elif now - last_continue > 2.5 and now - last_minigame_seen < 10.0:

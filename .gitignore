@@ -20,6 +20,11 @@ ml/data/
 ml/source_videos/
 snapshots/fishing_snapshot.png
 local_artifacts/
+caught_fish.txt
+build/
+dist/*
+!dist/Automated-Fishing-portable-win64.zip
+*.spec
 ml/__pycache__/
 ml/weights/*
 !ml/weights/bite_model.npz

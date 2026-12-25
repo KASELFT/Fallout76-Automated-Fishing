@@ -19,8 +19,14 @@ from __future__ import annotations
 
 import math
 import os
+import sys
 import cv2
 import numpy as np
+
+if getattr(sys, 'frozen', False):
+    _RES_DIR = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(sys.executable)))
+else:
+    _RES_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
 def _text_mask(img_bgr):
@@ -107,6 +113,104 @@ class Vision:
             'cast_score': cs, 'cast_loc': cl,
             'reel_score': rs, 'reel_loc': rl,
         }
+
+    @staticmethod
+    def find_reward_fish_label(frame):
+        """Find the caught-fish label bar (top-left dark strip with golden text).
+
+        Reward screen shows a black strip like "★★★ 石斑蝾螈" near the upper-left.
+        Returns a cropped BGR image of the strip (for OCR) or None.
+        """
+        h, w = frame.shape[:2]
+        if h < 120 or w < 200:
+            return None
+        x1 = int(w * 0.36)
+        y0 = int(h * 0.24)
+        y1 = int(h * 0.58)
+        roi = frame[y0:y1, 0:x1]
+        if roi.size == 0:
+            return None
+        b = roi[:, :, 0].astype(np.int16)
+        g = roi[:, :, 1].astype(np.int16)
+        r = roi[:, :, 2].astype(np.int16)
+        yellow = ((r > 190) & (g > 150) & (b < 150) &
+                  ((r - b) > 80) & ((g - b) > 45))
+        gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
+        dark = gray < 50
+        cnt = yellow.sum(axis=1)
+        dr = dark.mean(axis=1)
+        row_thr = max(4, int(w * 0.003))
+        good = (cnt >= row_thr) & (dr > 0.62)
+        ys = np.where(good)[0]
+        if ys.size < 4:
+            return None
+        # group candidate rows (allow 1-2 px gaps)
+        groups = []
+        start = prev = int(ys[0])
+        for y in ys[1:]:
+            y = int(y)
+            if y - prev <= 3:
+                prev = y
+            else:
+                groups.append((start, prev))
+                start = prev = y
+        groups.append((start, prev))
+        best = None
+        for gy0, gy1 in groups:
+            gh = gy1 - gy0 + 1
+            if gh < max(8, int(h * 0.010)) or gh > int(h * 0.09):
+                continue
+            score = int(cnt[gy0:gy1 + 1].sum())
+            if best is None or score > best[0]:
+                best = (score, gy0, gy1)
+        if best is None:
+            return None
+        _, gy0, gy1 = best
+        band = yellow[gy0:gy1 + 1]
+        xs = np.where(band.sum(axis=0) > 0)[0]
+        if xs.size < 6:
+            return None
+        x0, x2 = int(xs.min()), int(xs.max())
+        if (x2 - x0) < max(20, int(w * 0.02)):
+            return None
+        pad = max(4, int(h * 0.006))
+        cx0 = max(0, x0 - pad)
+        cx2 = min(roi.shape[1], x2 + pad + 1)
+        cy0 = max(0, gy0 - pad)
+        cy2 = min(roi.shape[0], gy1 + pad + 1)
+        crop = roi[cy0:cy2, cx0:cx2].copy()
+        if crop.size == 0:
+            return None
+        # Remove leading rarity stars (★★★) so OCR only sees the fish name.
+        try:
+            cb = crop[:, :, 0].astype(np.int16)
+            cg = crop[:, :, 1].astype(np.int16)
+            cr = crop[:, :, 2].astype(np.int16)
+            cm = ((cr > 180) & (cg > 140) & (cb < 170) &
+                  ((cr - cb) > 50)).astype(np.uint8)
+            col = cm.sum(axis=0)
+            runs = []
+            on = False
+            st = 0
+            for ci, cv_ in enumerate(col):
+                if cv_ > 0 and not on:
+                    st = ci
+                    on = True
+                elif cv_ == 0 and on:
+                    runs.append((st, ci - 1))
+                    on = False
+            if on:
+                runs.append((st, len(col) - 1))
+            if len(runs) >= 4:
+                gaps = [(runs[i + 1][0] - runs[i][1], i)
+                        for i in range(min(5, len(runs) - 1))]
+                gap_w, gap_i = max(gaps)
+                if gap_w > crop.shape[1] * 0.055:
+                    cut = runs[gap_i + 1][0]
+                    crop = crop[:, max(0, cut - 3):min(crop.shape[1], runs[-1][1] + 4)]
+        except Exception:
+            pass
+        return crop
 
     # ---------------- bait name / no-bait message detection ----------------
     @staticmethod
@@ -556,8 +660,7 @@ class BobberTracker:
         # Optional bobber appearance templates for environments where the
         # bobber merges with bright water/shore in blob segmentation.
         self.bobber_templates = []
-        tpl_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                               'ml', 'weights')
+        tpl_dir = os.path.join(_RES_DIR, 'ml', 'weights')
         if os.path.isdir(tpl_dir):
             for fn in sorted(os.listdir(tpl_dir)):
                 if fn.startswith('bobber_tpl_') and fn.endswith('.png'):
