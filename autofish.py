@@ -765,7 +765,7 @@ def _write_fishing_snapshot(path, state, bobber, frame, frame_no, now,
     Left: recognized hanging lure/bait crop + lock-location thumbnail.
     Right: current model view (grayscale center disk, 5-frame history, indices).
     """
-    W, H = 1570, 980
+    W, TOP_H, H = 1570, 980, 1678
     canvas = np.full((H, W, 3), 16, dtype=np.uint8)
     title = 'FISHING SNAPSHOT  state=%s  frame=%d  time=%.2f' % (state, frame_no, now)
     cv2.putText(canvas, title, (18, 31), cv2.FONT_HERSHEY_SIMPLEX, 0.62,
@@ -974,7 +974,7 @@ def _write_fishing_snapshot(path, state, bobber, frame, frame_no, now,
         plabel = 'LANDING VOTE @ (%d,%d)' % (
             int(round(cl_b['xy'][0])), int(round(cl_b['xy'][1])))
     y0p = 744
-    cv2.rectangle(canvas, (350, y0p), (W - 14, H - 8), (40, 80, 40), 1)
+    cv2.rectangle(canvas, (350, y0p), (W - 14, TOP_H - 8), (40, 80, 40), 1)
     cv2.putText(canvas, 'HIGH-SCORE BEFORE / AFTER PATCH COMPARISON', (360, y0p + 20),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.56, (0, 255, 255), 1, cv2.LINE_AA)
     if pinfo is None:
@@ -1032,6 +1032,20 @@ def _write_fishing_snapshot(path, state, bobber, frame, frame_no, now,
             cv2.putText(canvas, txt_, (sx_, ly), cv2.FONT_HERSHEY_SIMPLEX,
                         0.38, col_, 1, cv2.LINE_AA)
             ly += 26
+    # ---- bottom: bite model view (grayscale center disk + history) ----
+    ym = 992
+    try:
+        mview = _draw_model_view(bobber, state, now, frame_no)
+    except Exception:
+        mview = None
+    if mview is not None:
+        mv2 = cv2.resize(mview, (1200, 675), interpolation=cv2.INTER_AREA)
+        canvas[ym:ym + 675, 350:350 + 1200] = mv2
+        cv2.rectangle(canvas, (350, ym), (350 + 1199, ym + 674),
+                      (0, 180, 0), 2)
+    else:
+        cv2.putText(canvas, 'MODEL VIEW unavailable', (360, ym + 40),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 180, 255), 1, cv2.LINE_AA)
     tmp = path + '.tmp.png'
     cv2.imwrite(tmp, canvas)
     os.replace(tmp, path)
