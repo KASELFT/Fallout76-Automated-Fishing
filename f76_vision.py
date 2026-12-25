@@ -119,14 +119,16 @@ class Vision:
         """Find the caught-fish label bar (top-left dark strip with golden text).
 
         Reward screen shows a black strip like "★★★ 石斑蝾螈" near the upper-left.
-        Returns a cropped BGR image of the strip (for OCR) or None.
+        Returns a tightly cropped BGR image of the full fish name (stars removed)
+        for OCR, or None.  The crop is limited to the glyph cluster so long names
+        are never truncated and bright scenery far to the right is ignored.
         """
         h, w = frame.shape[:2]
         if h < 120 or w < 200:
             return None
-        x1 = int(w * 0.36)
-        y0 = int(h * 0.24)
-        y1 = int(h * 0.58)
+        x1 = min(w, int(w * 0.55))
+        y0 = int(h * 0.20)
+        y1 = int(h * 0.62)
         roi = frame[y0:y1, 0:x1]
         if roi.size == 0:
             return None
@@ -136,20 +138,25 @@ class Vision:
         yellow = ((r > 190) & (g > 150) & (b < 150) &
                   ((r - b) > 80) & ((g - b) > 45))
         gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
-        dark = gray < 50
+        dark = gray < 45
+        # The banner is a black strip starting at the left client edge; require
+        # both a dark left margin and dark text background to avoid golden
+        # scenery being mistaken for a label.
+        lw = min(roi.shape[1], max(8, int(w * 0.22)))
+        ew = min(roi.shape[1], max(3, int(w * 0.006)))
+        ld = dark[:, :lw].mean(axis=1)
+        ed = dark[:, :ew].mean(axis=1)
         cnt = yellow.sum(axis=1)
-        dr = dark.mean(axis=1)
-        row_thr = max(4, int(w * 0.003))
-        good = (cnt >= row_thr) & (dr > 0.62)
+        row_thr = max(4, int(w * 0.0016))
+        good = (ld > 0.68) & (ed > 0.45) & (cnt >= row_thr)
         ys = np.where(good)[0]
         if ys.size < 4:
             return None
-        # group candidate rows (allow 1-2 px gaps)
         groups = []
         start = prev = int(ys[0])
         for y in ys[1:]:
             y = int(y)
-            if y - prev <= 3:
+            if y - prev <= 4:
                 prev = y
             else:
                 groups.append((start, prev))
@@ -158,56 +165,91 @@ class Vision:
         best = None
         for gy0, gy1 in groups:
             gh = gy1 - gy0 + 1
-            if gh < max(8, int(h * 0.010)) or gh > int(h * 0.09):
+            if gh < max(8, int(h * 0.010)) or gh > int(h * 0.10):
                 continue
-            score = int(cnt[gy0:gy1 + 1].sum())
+            band = yellow[gy0:gy1 + 1].astype(np.uint8)
+            n, _lab, stats, _cent = cv2.connectedComponentsWithStats(band, 8)
+            comps = []
+            for i in range(1, n):
+                x, y, wc, hc, area = stats[i]
+                if area < max(8, int(gh * gh * 0.02)):
+                    continue
+                if hc < max(4, int(gh * 0.32)) or hc > int(gh * 1.15):
+                    continue
+                if wc > int(gh * 1.8):
+                    continue
+                comps.append((int(x), int(y), int(wc), int(hc), int(area)))
+            if not comps:
+                continue
+            comps.sort()
+            lefts = [c for c in comps if c[0] < 0.25 * w]
+            if not lefts:
+                continue
+            cur = [lefts[0]]
+            right = lefts[0][0] + lefts[0][2]
+            max_gap = max(8, int(gh * 1.15))
+            for c in comps:
+                if c[0] <= right:
+                    continue
+                if c[0] - right <= max_gap:
+                    cur.append(c)
+                    right = max(right, c[0] + c[2])
+                else:
+                    break
+            cx0 = min(c[0] for c in cur)
+            cx1 = max(c[0] + c[2] for c in cur)
+            if (cx1 - cx0) < max(10, int(w * 0.008)):
+                continue
+            score = (float(ld[gy0:gy1 + 1].mean()) +
+                     float(ed[gy0:gy1 + 1].mean()) * 0.5 +
+                     min(1.0, sum(c[4] for c in cur) / max(1.0, gh * gh * 2.0)))
             if best is None or score > best[0]:
-                best = (score, gy0, gy1)
+                best = (score, gy0, gy1, cx0, cx1)
         if best is None:
             return None
-        _, gy0, gy1 = best
-        band = yellow[gy0:gy1 + 1]
-        xs = np.where(band.sum(axis=0) > 0)[0]
-        if xs.size < 6:
-            return None
-        x0, x2 = int(xs.min()), int(xs.max())
-        if (x2 - x0) < max(20, int(w * 0.02)):
-            return None
-        pad = max(4, int(h * 0.006))
-        cx0 = max(0, x0 - pad)
-        cx2 = min(roi.shape[1], x2 + pad + 1)
-        cy0 = max(0, gy0 - pad)
-        cy2 = min(roi.shape[0], gy1 + pad + 1)
-        crop = roi[cy0:cy2, cx0:cx2].copy()
+        _, gy0, gy1, cx0, cx1 = best
+        pad = max(3, int(h * 0.005))
+        px0 = max(0, cx0 - pad)
+        px1 = min(roi.shape[1], cx1 + pad)
+        py0 = max(0, gy0 - pad)
+        py1 = min(roi.shape[0], gy1 + pad)
+        crop = roi[py0:py1, px0:px1].copy()
         if crop.size == 0:
             return None
-        # Remove leading rarity stars (★★★) so OCR only sees the fish name.
+        # Remove leading rarity stars (★★★) by closing the gap between glyph
+        # strokes first, then cutting at the large star-to-name gap.  This
+        # avoids slicing radicals/characters of long fish names.
         try:
             cb = crop[:, :, 0].astype(np.int16)
             cg = crop[:, :, 1].astype(np.int16)
             cr = crop[:, :, 2].astype(np.int16)
-            cm = ((cr > 180) & (cg > 140) & (cb < 170) &
-                  ((cr - cb) > 50)).astype(np.uint8)
-            col = cm.sum(axis=0)
+            cm = ((cr > 190) & (cg > 150) & (cb < 150) &
+                  ((cr - cb) > 80) & ((cg - cb) > 45)).astype(np.uint8)
+            Hc = crop.shape[0]
+            col = (cm.sum(axis=0) > 0).astype(np.uint8)
+            k = max(3, int(Hc * 0.45))
+            if k > 1 and col.size:
+                col = cv2.morphologyEx(col.reshape(1, -1), cv2.MORPH_CLOSE,
+                                       np.ones(k, np.uint8)).ravel()
             runs = []
             on = False
             st = 0
             for ci, cv_ in enumerate(col):
-                if cv_ > 0 and not on:
+                if cv_ and not on:
                     st = ci
                     on = True
-                elif cv_ == 0 and on:
+                elif not cv_ and on:
                     runs.append((st, ci - 1))
                     on = False
             if on:
                 runs.append((st, len(col) - 1))
-            if len(runs) >= 4:
+            if len(runs) >= 2:
                 gaps = [(runs[i + 1][0] - runs[i][1], i)
-                        for i in range(min(5, len(runs) - 1))]
+                        for i in range(len(runs) - 1)]
                 gap_w, gap_i = max(gaps)
-                if gap_w > crop.shape[1] * 0.055:
+                if gap_w >= max(5, int(Hc * 0.40)):
                     cut = runs[gap_i + 1][0]
-                    crop = crop[:, max(0, cut - 3):min(crop.shape[1], runs[-1][1] + 4)]
+                    crop = crop[:, max(0, cut - 2):]
         except Exception:
             pass
         return crop

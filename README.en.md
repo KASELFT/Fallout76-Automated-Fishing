@@ -79,7 +79,7 @@ After casting, switch between the normal, reverse and facing-player views; the s
     - continuously for ≥ `0.20 s` and at least 3 frames;
   - Short dips, small waves, and fake-bite bobbing do not trigger; falls back to rules when missing or `--no-bite-model`.
   - Trained on dark/golden true/fake bite videos with 5× oversampling and 300 epochs.
-- **Closed-loop pointer tracking** in the minigame:
+- **Closed-loop pointer tracking** in the minigame (OCR catch logging uses multi-pass Windows OCR plus a built-in 52-name official fish/newt list; the ball target follows the fish radius while staying slightly outside it, ~0.05R, and outer-rim fish are no longer pulled back to the centre):
   - Detects dial, red-outline fish icon, and the BetterFishing pointer ball;
   - High-rate local dial capture (downscaled detection at 4K), local search with full-dial ball reacquisition fallback;
   - Online mouse→ball sensitivity calibration, time-scaled PD control, target-velocity feed-forward and relative-velocity damping;

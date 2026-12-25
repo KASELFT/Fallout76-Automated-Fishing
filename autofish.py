@@ -43,7 +43,7 @@ import cv2
 import numpy as np
 
 from f76_vision import Vision, BobberTracker
-from win_ocr import windows_ocr, clean_fish_name
+from win_ocr import ocr_fish_name, KNOWN_FISH_NAMES
 from f76win import (
     WindowCapture, find_game_window, get_client_geometry, is_foreground,
     key_pressed, key_down, key_up, tap_key, move_mouse_abs, move_mouse_to,
@@ -840,7 +840,7 @@ def main():
     ap.add_argument('--pointer-max-step', type=float, default=100.0,
                     help='单帧相对鼠标最大增量（像素），默认 100（保持精度）')
     ap.add_argument('--aim-radius', type=float, default=0.68,
-                    help='鼠标目标半径的安全上限比例，默认 0.68（跟随鱼的实际半径但限制在安全区）')
+                    help='备用目标半径比例（仅恢复/无鱼时参考；正常跟随时球位于鱼半径外约 0.05R）')
     ap.add_argument('--ui-scale', type=float, default=1.0,
                     help='提示文字缩放修正（默认按 高度/1440 自动换算；识别不到时可试 0.9~1.1）')
     ap.add_argument('--prompt-threshold', type=float, default=0.78, help='按钮提示模板匹配阈值')
@@ -1094,6 +1094,8 @@ def main():
         return 1
 
     fish_log_path = os.path.join(BASE_DIR, 'caught_fish.txt')
+    print('钓获 OCR: 多遍识别 + 官方鱼类名称校对（已内置 %d 个名称）' %
+          len(KNOWN_FISH_NAMES))
 
     def _record_caught_fish(crop, stamp):
         """Background OCR of the reward fish label + append to root log file."""
@@ -1101,7 +1103,8 @@ def main():
             od = os.path.join(BASE_DIR, 'local_artifacts', 'ocr_tmp')
             os.makedirs(od, exist_ok=True)
             fn = os.path.join(od, 'fish_%s.png' % time.strftime('%Y%m%d_%H%M%S'))
-            # Windows OCR is most accurate around 160 px glyph height
+            # Save an enlarged debug copy; OCR runs on the native-resolution
+            # crop with multi-pass voting + known-species correction.
             if crop.shape[0] > 0 and abs(crop.shape[0] - 160) > 12:
                 sc = 160.0 / crop.shape[0]
                 ocr_img = cv2.resize(crop, None, fx=sc, fy=sc,
@@ -1109,8 +1112,7 @@ def main():
             else:
                 ocr_img = crop
             cv2.imwrite(fn, ocr_img)
-            raw = windows_ocr(fn)
-            name = clean_fish_name(raw) or '未识别'
+            name = ocr_fish_name(crop, work_dir=od) or '未识别'
             new_file = not os.path.exists(fish_log_path)
             with open(fish_log_path, 'a', encoding='utf-8') as f:
                 if new_file:
@@ -1811,31 +1813,37 @@ def main():
                     ball_prev_pos = (ball['x'], ball['y'])
                     last_ball_pos = (ball['x'], ball['y'])
                 if fish is not None and dial is not None and last_fish_angle is not None and not args.dry_run:
-                    # Low-gain closed-loop mouse tracking on the center->fish
-                    # line at a fixed safe middle radius.  Low gain + small
-                    # per-frame step avoids overshoot and cursor wind-up; the
-                    # fixed radius avoids the game's centre/outer-edge dead
-                    # zones where the in-game cursor loses speed or reverses.
+                    # Closed-loop mouse tracking on the center->fish line.
+                    # The ball must sit slightly OUTSIDE the fish radially
+                    # (a hair toward the outer rim); sitting inside the fish
+                    # gives no progress, which made extreme outer-orbit fish
+                    # fail and drift.  Follow the fish's actual radius with a
+                    # small outward offset; only use the centre/outer rim as
+                    # hard clamps.
                     cx_, cy_, r_ = dial['cx'], dial['cy'], dial['r']
                     ta = math.radians(last_fish_angle + fish_ang_vel * args.lead)
-                    # Follow the fish's own orbit radius closely, but clamp it
-                    # into a safe band (never chase it to the centre/outer rim).
                     fr_ = float(fish.get('radius', 0.6 * r_))
                     lo_r = 0.30 * r_
-                    hi_r = min(0.74, max(0.50, args.aim_radius)) * r_
-                    tr = min(max(fr_, lo_r), hi_r)
-                    # Wall escape: if the ball is already near the outer rim,
-                    # pull it back to a safe middle radius first.
+                    hi_r = 0.985 * r_
+                    # Slightly outside the fish; leave a bit more room when
+                    # the fish itself is already very close to the rim.
+                    out_off = (0.05 if fr_ < 0.94 * r_ else 0.035) * r_
+                    tr = min(max(fr_ + out_off, lo_r), hi_r)
+                    if fr_ > hi_r:
+                        tr = min(0.995 * r_, fr_ + 0.01 * r_)
+                    # Recovery hint only when the ball is way beyond the
+                    # target radius or over the outer rim; never pull the
+                    # target back to the middle when the fish is at the rim.
                     wall_ball = False
                     if ball is not None:
-                        if float(ball.get('radius', 0.0)) > 0.86 * r_:
+                        br_ = float(ball.get('radius', 0.0))
+                        if br_ > 1.02 * r_ or br_ > tr + 0.12 * r_:
                             wall_ball = True
                     elif last_ball_pos is not None:
-                        if math.hypot(last_ball_pos[0] - cx_,
-                                      last_ball_pos[1] - cy_) > 0.86 * r_:
+                        br_ = math.hypot(last_ball_pos[0] - cx_,
+                                         last_ball_pos[1] - cy_)
+                        if br_ > 1.02 * r_ or br_ > tr + 0.12 * r_:
                             wall_ball = True
-                    if wall_ball:
-                        tr = min(tr, 0.55 * r_)
                     tx_ = cx_ + tr * math.cos(ta)
                     ty_ = cy_ + tr * math.sin(ta)
                     # Feed-forward target velocity: the fish target moves along
@@ -1861,6 +1869,7 @@ def main():
                         'ta_deg': math.degrees(ta) % 360.0,
                         'target': [tx_, ty_],
                         'target_r': tr,
+                        'target_offset_r': tr - fr_,
                         'fish_radius': fr_,
                         'fish_ang_vel': fish_ang_vel,
                         'target_vel': [target_vel[0], target_vel[1]],
