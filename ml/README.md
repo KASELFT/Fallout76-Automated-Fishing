@@ -186,3 +186,7 @@ python autofish.py --bait-mode auto --bait-order all ^
 - `bobber_tpl_*.png`（亮水浮漂外观模板，约 3 KB/张）
 
 其余临时文件、训练原始帧与 `ml/data/` 不入库。
+
+## 钓获日志格式
+
+`caught_fish.txt` 为 5 列 TSV：`时间 收获 校准名字 第几次钓鱼 第几次收杆`。`收获` 为 OCR 原始文本，`校准名字` 为官方鱼名/非鱼类/未识别；旧两列日志启动时会自动升级。

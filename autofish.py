@@ -38,7 +38,7 @@ import numpy as np
 
 from f76_vision import Vision, BobberTracker
 from f76_io import imread, imwrite, SafeVideoWriter
-from win_ocr import ocr_fish_name, KNOWN_FISH_NAMES
+from win_ocr import ocr_fish_name, ocr_reward_label, calibrate_fish_name, KNOWN_FISH_NAMES
 from f76win import (
     WindowCapture, find_game_window, get_client_geometry, is_foreground,
     key_pressed, key_down, key_up, tap_key, move_mouse_abs, move_mouse_to,
@@ -2264,8 +2264,56 @@ def main():
     print('钓获 OCR: 多遍识别 + 官方鱼类名称校对（已内置 %d 个名称）' %
           len(KNOWN_FISH_NAMES))
 
-    def _record_caught_fish(crop, stamp):
-        """Background OCR of the reward fish label + append to root log file."""
+    FISH_LOG_HEADER = '时间\t收获\t校准名字\t第几次钓鱼\t第几次收杆'
+
+    def _calibrated_columns(raw):
+        raw = (raw or '').strip()
+        if not raw:
+            return '未识别', '未识别'
+        cal, kind, _conf = calibrate_fish_name(raw)
+        if kind == 'fish' and cal:
+            return raw, cal
+        if kind == 'junk':
+            return raw, '非鱼类'
+        return raw, '未识别'
+
+    def _migrate_fish_log():
+        """Upgrade old two-column log to the 5-column format."""
+        if not os.path.isfile(fish_log_path):
+            return
+        try:
+            lines = open(fish_log_path, encoding='utf-8',
+                         errors='ignore').read().splitlines()
+            if lines and lines[0].strip() == FISH_LOG_HEADER:
+                return
+            rows = []
+            for ln in lines:
+                if not ln.strip():
+                    continue
+                if ln.strip() == FISH_LOG_HEADER or ln.startswith('时间\t鱼'):
+                    continue
+                parts = ln.split('\t')
+                t = parts[0].strip()
+                if len(parts) >= 5:
+                    rows.append(parts[:5])
+                    continue
+                raw = parts[1].strip() if len(parts) > 1 else ''
+                r, c = _calibrated_columns(raw)
+                rows.append([t, r, c, '', ''])
+            tmp = fish_log_path + '.tmp'
+            with open(tmp, 'w', encoding='utf-8') as f:
+                f.write(FISH_LOG_HEADER + '\n')
+                for row in rows:
+                    f.write('\t'.join(row) + '\n')
+            os.replace(tmp, fish_log_path)
+            print('钓鱼记录格式已升级: 时间 / 收获 / 校准名字 / 第几次钓鱼 / 第几次收杆')
+        except Exception as ex:
+            print('钓鱼记录格式升级失败:', ex)
+
+    _migrate_fish_log()
+
+    def _record_caught_fish(crop, stamp, cast_no=0, hook_no=0):
+        """Background OCR of the reward label + append to root log file."""
         try:
             od = os.path.join(BASE_DIR, 'local_artifacts', 'ocr_tmp')
             os.makedirs(od, exist_ok=True)
@@ -2279,13 +2327,25 @@ def main():
             else:
                 ocr_img = crop
             imwrite(fn, ocr_img)
-            name = ocr_fish_name(crop, work_dir=od) or '未识别'
+            info = ocr_reward_label(crop, work_dir=od)
+            raw = (info.get('raw') or '').strip() or '未识别'
+            kind = info.get('kind') or 'unknown'
+            cal = (info.get('calibrated') or '').strip()
+            if kind == 'fish' and cal:
+                calib = cal
+            elif kind == 'junk':
+                calib = '非鱼类'
+            else:
+                calib = '未识别'
             new_file = not os.path.exists(fish_log_path)
             with open(fish_log_path, 'a', encoding='utf-8') as f:
                 if new_file:
-                    f.write('时间\t鱼\n')
-                f.write('%s\t%s\n' % (stamp, name))
-            print('[%s] 钓获记录: %s → caught_fish.txt' % (stamp[11:], name))
+                    f.write(FISH_LOG_HEADER + '\n')
+                f.write('%s\t%s\t%s\t%s\t%s\n' % (
+                    stamp, raw.replace('\t', ' '), calib,
+                    cast_no if cast_no else '', hook_no if hook_no else ''))
+            print('[%s] 钓获记录: 收获=%s → 校准=%s (钓鱼#%s 收杆#%s) → caught_fish.txt' % (
+                stamp[11:], raw, calib, cast_no or '-', hook_no or '-'))
             try:
                 files = sorted(os.listdir(od))
                 for old in files[:-40]:
@@ -2480,6 +2540,10 @@ def main():
     last_state_change = time.time()
     last_cast = 0.0
     last_hook = 0.0
+    cast_no = 0
+    hook_no = 0
+    current_cast_no = 0
+    current_hook_no = 0
     last_continue = 0.0
     last_minigame_seen = 0.0
     last_target = None
@@ -3918,6 +3982,8 @@ def main():
                             print('快照写入失败:', ex)
                 if binfo.get('bite') and now - last_hook >= args.hook_cooldown:
                     last_hook = now
+                    hook_no += 1
+                    current_hook_no = hook_no
                     bite_time = now
                     bite_presses = 1
                     snap_bite = dict(binfo)
@@ -4155,6 +4221,9 @@ def main():
                         elif (can_cast and now >= bait_cast_ready_at and
                               now - last_cast >= args.cast_cooldown):
                             last_cast = now
+                            cast_no += 1
+                            current_cast_no = cast_no
+                            current_hook_no = 0
                             if snap_path:
                                 snap_lure = None
                                 la = bobber.appearance
@@ -4216,7 +4285,8 @@ def main():
                         try:
                             threading.Thread(
                                 target=_record_caught_fish,
-                                args=(reward_crop.copy(), stamp),
+                                args=(reward_crop.copy(), stamp,
+                                      current_cast_no, current_hook_no),
                                 daemon=True).start()
                         except Exception as ex:
                             print('启动钓获记录线程失败:', ex)

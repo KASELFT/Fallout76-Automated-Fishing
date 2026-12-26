@@ -289,11 +289,23 @@ def _ocr_candidates(crop, work_dir):
     """Run several OCR preprocessing variants and return cleaned candidates."""
     H = crop.shape[0]
     variants = []
+    padded = cv2.copyMakeBorder(crop, max(4, H // 5), max(4, H // 5),
+                                max(8, crop.shape[1] // 8),
+                                max(4, H // 5),
+                                cv2.BORDER_CONSTANT, value=(0, 0, 0))
     for h in (96, 120, 180):
         sc = float(h) / max(1, H)
         variants.append(('h%d' % h,
                          cv2.resize(crop, None, fx=sc, fy=sc,
                                     interpolation=cv2.INTER_CUBIC)))
+        # Padding lets Windows OCR split tightly-clipped/partial labels
+        # (e.g. '罗鱼' from a left-truncated 红腹雅罗鱼 crop).
+        if h in (120, 180):
+            variants.append(('pad%d' % h,
+                             cv2.resize(padded, None,
+                                        fx=float(h) / max(1, padded.shape[0]),
+                                        fy=float(h) / max(1, padded.shape[0]),
+                                        interpolation=cv2.INTER_CUBIC)))
         if h == 120:
             g = cv2.cvtColor(variants[-1][1], cv2.COLOR_BGR2GRAY)
             _, bw = cv2.threshold(g, 100, 255, cv2.THRESH_BINARY)
@@ -333,32 +345,153 @@ def _ocr_candidates(crop, work_dir):
     return outs
 
 
-def ocr_fish_name(crop, work_dir=None):
-    """OCR a reward-label crop and return the best fish name (or '')."""
+# Common OCR confusions on the rare fish glyph 鮰 (rendered as tofu by the
+# game font) and the game's stylised 鱼.  Only applied during calibration.
+_OCR_FIXES = (
+    ('茴', '鮰'), ('回', '鮰'), ('迥', '鮰'),
+    ('宀', '鱼'), ('宝', '鱼'),
+    ('又鱼', '汉鱼'),
+    ('蝶螈', '蝾螈'), ('蝶蚣', '蝾螈'), ('蝶蜿', '蝾螈'),
+)
+
+_JUNK_HINTS = (
+    '摄影机', '玩偶', '咖啡壶', '胶带', '螺丝', '弹簧', '水晶', '塑料',
+    '布料', '皮革', '石棉', '齿轮', '黏着剂', '油罐', '金属', '零件',
+    '瓶盖', '木头', '橡胶', '玻璃',
+)
+
+
+def calibrate_fish_name(raw: str):
+    """Calibrate a raw OCR string to an official fish name.
+
+    Returns (calibrated, kind, confidence) where kind is 'fish', 'junk' or
+    'unknown'.  Handles full names, truncated tails such as '罗鱼'/'汉鱼',
+    and OCR-confused rare glyphs such as '茴宀' -> 黄鮰鱼.
+    """
+    text = clean_fish_name(raw or '')
+    if not text:
+        return '', 'unknown', 0.0
+    norm = text
+    for bad, good in _OCR_FIXES:
+        norm = norm.replace(bad, good)
+    # exact
+    if norm in KNOWN_FISH_NAMES:
+        return norm, 'fish', 1.0
+    # 1) full-string fuzzy match
+    bn, br, sr = _best_known(norm)
+    if bn and br >= 0.60 and (br - sr >= 0.08 or br >= 0.90):
+        return bn, 'fish', br
+    # 2) truncated/partial match: candidate is a suffix/prefix/substring of
+    # one official fish name.  This is what maps '罗鱼'->红腹雅罗鱼,
+    # '汉鱼'->镊颌银汉鱼 and '鮰鱼'->黄鮰鱼.
+    if len(norm) >= 2:
+        hits = []
+        for n in KNOWN_FISH_NAMES:
+            if norm in n:
+                # full substring is very strong evidence when the tail is
+                # distinctive ('罗鱼' only in 红腹雅罗鱼, '汉鱼' only in
+                # 镊颌银汉鱼).
+                hits.append((0.80 + 0.20 * len(norm) / max(1.0, len(n)), n))
+                continue
+            # best fuzzy substring window (allows one OCR glyph off)
+            best_w = 0.0
+            L = len(norm)
+            if len(n) >= L:
+                for st in range(0, len(n) - L + 1):
+                    w = difflib.SequenceMatcher(None, norm, n[st:st + L]).ratio()
+                    if w > best_w:
+                        best_w = w
+            if best_w >= 0.72:
+                hits.append((0.65 + 0.20 * best_w, n))
+        if hits:
+            hits.sort(reverse=True)
+            top_score, top_name = hits[0]
+            second = hits[1][0] if len(hits) > 1 else 0.0
+            # Ambiguous suffix (e.g. '锯腮鱼' matches 7 species) must not be
+            # guessed; require a clear uniqueness margin.
+            if top_score >= 0.78 and (top_score - second >= 0.10):
+                return top_name, 'fish', min(1.0, top_score)
+    # 3) rare glyph 鮰 is unique to 黄鮰鱼; any normalized form containing it
+    if '鮰' in norm:
+        return '黄鮰鱼', 'fish', 0.80
+    # 4) junk / non-fish
+    if len(text) >= 2 and (any(h in text for h in _JUNK_HINTS) or
+                           (len(text) >= 6 and br < 0.45)):
+        return '非鱼类', 'junk', 0.0
+    return '', 'unknown', 0.0
+
+
+def ocr_reward_label(crop, work_dir=None):
+    """OCR a reward-label crop and return raw + calibrated info.
+
+    Returns {'raw': str, 'calibrated': str, 'kind': 'fish'|'junk'|'unknown',
+             'confidence': float}.  'raw' is the cleaned OCR text; 'calibrated'
+    is the official fish name (or '非鱼类' for junk, '' when unresolved).
+    """
+    out = {'raw': '', 'calibrated': '', 'kind': 'unknown', 'confidence': 0.0}
     refined = _refine_crop(crop)
     if refined is None:
-        return ''
+        return out
+    cands = []
     tofu = _find_tofu(refined)
     if tofu is not None:
         name = _resolve_tofu(refined, tofu, work_dir)
+        if name and name in KNOWN_FISH_NAMES:
+            out.update(raw=name, calibrated=name, kind='fish', confidence=1.0)
+            return out
         if name:
-            return name
-    cands = _ocr_candidates(refined, work_dir)
-    if not cands:
-        return ''
-    # Score every candidate against the official species list; a full name
-    # scores higher than a truncated OCR result.
-    scored = []
+            cands.append(name)
+    cands.extend(_ocr_candidates(refined, work_dir))
+    # de-duplicate preserving order
+    seen = set(); uniq = []
     for c in cands:
-        bn, br, sr = _best_known(c)
-        scored.append((br, len(c), c, bn, sr))
-    scored.sort(key=lambda t: (t[0], t[1]), reverse=True)
-    best_ratio, _blen, best_c, best_name, second_ratio = scored[0]
-    if (best_name and best_ratio >= 0.60 and
-            (best_ratio - second_ratio >= 0.08 or best_ratio >= 0.90)):
-        return best_name
-    # Ambiguous/unknown: prefer the most common longest OCR output.
-    counts = Counter(c for c in cands)
-    longest = max(len(c) for c in cands)
-    pool = [c for c in cands if len(c) == longest]
-    return max(pool, key=lambda c: counts[c]) if pool else best_c
+        if c and c not in seen:
+            seen.add(c); uniq.append(c)
+    cands = uniq
+    if not cands:
+        if tofu is not None:
+            # Only one official species has a glyph missing from the game
+            # font: 鮰 in 黄鮰鱼.
+            out.update(raw='□鱼', calibrated='黄鮰鱼', kind='fish',
+                       confidence=0.75)
+        return out
+    raw = max(cands, key=lambda c: (len(c), cands.count(c)))
+    # score candidate calibrations; prefer fish matches with confidence
+    best = None
+    for c in cands:
+        cal, kind, conf = calibrate_fish_name(c)
+        score = conf + 0.10 * len(c)
+        if kind == 'fish' and (best is None or score > best[0]):
+            best = (score, cal, kind, conf, c)
+    if best is not None:
+        _sc, cal, kind, conf, c = best
+        if tofu is not None and cal == '黄鮰鱼' and (
+                '鱼' not in raw or raw in ('到色', '色', '回色', '鲍')):
+            raw = '□鱼'
+        out.update(raw=raw, calibrated=cal, kind='fish', confidence=conf)
+        return out
+    cal, kind, conf = calibrate_fish_name(raw)
+    if kind == 'junk':
+        out.update(raw=raw, calibrated='非鱼类', kind='junk', confidence=0.0)
+    elif kind == 'fish':
+        out.update(raw=raw, calibrated=cal, kind='fish', confidence=conf)
+    else:
+        # tofu present but OCR text unusable -> still 黄鮰鱼
+        if tofu is not None and ('鱼' in raw or len(raw) <= 3):
+            out.update(raw=raw, calibrated='黄鮰鱼', kind='fish',
+                       confidence=0.70)
+        else:
+            out.update(raw=raw, calibrated='', kind='unknown', confidence=0.0)
+    if tofu is not None and out.get('calibrated') == '黄鮰鱼' and (
+            '鱼' not in out.get('raw', '') or
+            out.get('raw') in ('到色', '色', '回色', '鲍')):
+        out['raw'] = '□鱼'
+    return out
+
+
+def ocr_fish_name(crop, work_dir=None):
+    """Backward-compatible wrapper returning the calibrated fish name (or '')."""
+    info = ocr_reward_label(crop, work_dir)
+    if info['kind'] == 'fish':
+        return info['calibrated']
+    return info['raw'] if info['raw'] else ''

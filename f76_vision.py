@@ -269,6 +269,45 @@ class Vision:
         if best is None:
             return None
         _, gy0, gy1, cx0, cx1 = best
+        # Recover the full horizontal extent directly from golden columns in
+        # this band.  Component filtering above can drop a merged/glowing
+        # leading glyph cluster (width > 1.8*gh), which previously produced
+        # truncated labels like '罗鱼' instead of '红腹雅罗鱼'.  Chain column
+        # runs around the validated anchor while gaps stay character-sized.
+        try:
+            gh = gy1 - gy0 + 1
+            band_y = yellow[gy0:gy1 + 1]
+            col = (band_y.sum(axis=0) > 0).astype(np.uint8)
+            kk = max(2, int(gh * 0.20))
+            if kk > 1 and col.size:
+                col = cv2.morphologyEx(col.reshape(1, -1), cv2.MORPH_CLOSE,
+                                       np.ones(kk, np.uint8)).ravel()
+            cruns = []
+            on = False; st = 0
+            for xi, vv in enumerate(col):
+                if vv and not on:
+                    st = xi; on = True
+                elif not vv and on:
+                    cruns.append((st, xi - 1)); on = False
+            if on:
+                cruns.append((st, len(col) - 1))
+            if cruns:
+                ai = max(range(len(cruns)),
+                         key=lambda ii: max(0, min(cruns[ii][1], cx1) -
+                                            max(cruns[ii][0], cx0)))
+                ai = max(0, min(len(cruns) - 1, ai))
+                lo, hi = ai, ai
+                gap_lim = max(8, int(gh * 1.30))
+                while lo > 0 and cruns[lo][0] - cruns[lo - 1][1] <= gap_lim:
+                    lo -= 1
+                while (hi + 1 < len(cruns) and
+                       cruns[hi + 1][0] - cruns[hi][1] <= gap_lim and
+                       cruns[hi + 1][0] < int(w * 0.58)):
+                    hi += 1
+                cx0 = min(cx0, cruns[lo][0])
+                cx1 = max(cx1, cruns[hi][1])
+        except Exception:
+            pass
         pad = max(3, int(h * 0.005))
         px0 = max(0, cx0 - pad)
         px1 = min(roi.shape[1], cx1 + pad)
