@@ -2696,7 +2696,7 @@ def main():
                     continue
                 dial = cached_dial
                 prompts = last_prompts
-                if play_mode != 'mod':
+                if play_mode != 'mod' and not vst.get('virt_active'):
                     sec = v.find_vanilla_sector(
                         dframe, dcx_d, dcy_d, dr_d,
                         hint=vanilla_sector_hint,
@@ -2780,7 +2780,7 @@ def main():
                             if fish is not None:
                                 last_fish_hint = (fish['x'], fish['y'])
                 if dial is not None:
-                    if play_mode != 'mod':
+                    if play_mode != 'mod' and not vst.get('virt_active'):
                         sec = v.find_vanilla_sector(
                             frame, dial['cx'], dial['cy'], dial['r'],
                             hint=vanilla_sector_hint,
@@ -2840,7 +2840,7 @@ def main():
                         last_fishing_activity = now
                         fish = v.find_fish(frame, dial['cx'], dial['cy'], dial['r'],
                                            hint=last_fish_hint)
-                        if play_mode != 'mod':
+                        if play_mode != 'mod' and not vst.get('virt_active'):
                             sec = v.find_vanilla_sector(
                                 frame, dial['cx'], dial['cy'], dial['r'],
                                 hint=vanilla_sector_hint,
@@ -3165,7 +3165,8 @@ def main():
                     # keep a virtual wedge angle (updated from A/D key motion)
                     # so red-water reflections cannot pin the controller to a
                     # false red blob when the real wedge turns pale/highlight.
-                    if fish is not None and not args.dry_run:
+                    if (fish is not None and not args.dry_run and
+                            not vst.get('virt_active')):
                         try:
                             _pv = float(fish.get('progress', 0.0))
                             _fa = float(fish.get('angle_deg', 0.0))
@@ -3174,32 +3175,26 @@ def main():
                                 vst['p_ref_time'] = now
                             else:
                                 _dtp = now - vst['p_ref_time']
-                                _can_calib = (now - vst.get('last_calib', 0.0) >= 0.45)
                                 if (_pv >= vst['p_ref'] + 0.05 and
-                                        0.08 <= _dtp <= 0.8 and _can_calib):
-                                    # Prefer the real red wedge centre when it
-                                    # is close to the fish; otherwise use the
-                                    # fish direction as the wedge reference.
+                                        0.08 <= _dtp <= 0.8):
+                                    # ONE-TIME anchor: once the fish is moving
+                                    # toward the centre, lock to virtual wedge
+                                    # tracking and keep using this baseline;
+                                    # DO NOT alternate back to red detection.
                                     _cal_ang = _fa
                                     if (vanilla_sector is not None and
                                             not vanilla_sector.get('held')):
                                         _ws = float(vanilla_sector['center_deg'])
                                         if abs(((_ws - _fa + 180.0) % 360.0) - 180.0) <= 60.0:
                                             _cal_ang = _ws
-                                    _old_v = (vst.get('virt_angle')
-                                              if vst.get('virt_active') else None)
+                                            vst['virt_half'] = vanilla_sector.get(
+                                                'half_deg', vst['virt_half'])
                                     vst['virt_active'] = True
                                     vst['virt_angle'] = _cal_ang % 360.0
                                     vst['virt_time'] = now
                                     vst['virt_anchor'] = _cal_ang % 360.0
-                                    if (vanilla_sector is not None and
-                                            not vanilla_sector.get('held')):
-                                        vst['virt_half'] = vanilla_sector.get(
-                                            'half_deg', vst['virt_half'])
-                                    if (_old_v is None or
-                                            abs(((_cal_ang - _old_v + 180.0) % 360.0) - 180.0) > 8.0):
-                                        print('[%.2f] 检测到鱼向中心移动 → 记录扇区基准角度 %.1f°' % (
-                                            now, _cal_ang % 360.0))
+                                    print('[%.2f] 检测到鱼向中心移动 → 锁定扇区基准角度 %.1f°（后续持续使用）' % (
+                                        now, _cal_ang % 360.0))
                                     vst['last_calib'] = now
                                     vst['p_ref'] = _pv
                                     vst['p_ref_time'] = now
@@ -3222,31 +3217,13 @@ def main():
                         _va %= 360.0
                         vst['virt_angle'] = _va
                         vst['virt_time'] = now
-                        _sec_ok = (sec is not None and not sec.get('held'))
-                        if _sec_ok:
-                            _dist_sv = abs(
-                                ((float(sec['center_deg']) - _va + 180.0) %
-                                 360.0) - 180.0)
-                            if _dist_sv <= 40.0:
-                                # real red wedge agrees with virtual angle:
-                                # snap to it and use it directly
-                                vst['virt_angle'] = float(sec['center_deg']) % 360.0
-                                vst['virt_time'] = now
-                                vst['virt_half'] = sec.get('half_deg', vst['virt_half'])
-                            else:
-                                # red run far from known good wedge: water
-                                # reflection, reject it in favour of virtual
-                                sec = {'center_deg': vst['virt_angle'],
-                                       'half_deg': vst.get('virt_half', 25.0),
-                                       'width_deg': 2.0 * vst.get('virt_half', 25.0),
-                                       'score': 0.0, 'held': False,
-                                       'virtual': True}
-                        else:
-                            sec = {'center_deg': vst['virt_angle'],
-                                   'half_deg': vst.get('virt_half', 25.0),
-                                   'width_deg': 2.0 * vst.get('virt_half', 25.0),
-                                   'score': 0.0, 'held': False,
-                                   'virtual': True}
+                        # Once locked, ALWAYS use the recorded virtual wedge;
+                        # never alternate back to red-water detection.
+                        sec = {'center_deg': vst['virt_angle'],
+                               'half_deg': vst.get('virt_half', 25.0),
+                               'width_deg': 2.0 * vst.get('virt_half', 25.0),
+                               'score': 0.0, 'held': False,
+                               'virtual': True}
                     if fish is None or sec is None or args.dry_run:
                         hold_ok = (fish is None and not args.dry_run and
                                    vst.get('held') is not None and
@@ -3285,6 +3262,12 @@ def main():
                                 vst['vel'] = 0.0
                         vst['angle'] = wa
                         vst['time'] = now
+                        if (not vst.get('virt_active') and vst.get('held') and
+                                sec is not None and not sec.get('held') and
+                                10.0 < abs(vst['vel']) < 250.0):
+                            vst['rate'] = max(25.0, min(120.0,
+                                0.90 * vst.get('rate', 60.0) +
+                                0.10 * abs(vst['vel'])))
                         flip = bool(vst['flip'])
                         plus_key = 'A' if flip else 'D'
                         minus_key = 'D' if flip else 'A'
