@@ -22,14 +22,15 @@
 - **Bite detection now triggers correctly in all views (reverse / facing / after V switch)**: model decisions are no longer disabled for the synthetic post-cast reference.
 - **Dedicated bait landing-position model**: scans the current view ROI for the landing patch; real-recording errors ~6.8 px (testpair2) and ~1.4 px (testpair3); used as high-confidence override of the rule detector, default `--landing-model auto`, disable with `off`.
 - **Bait action model strengthened**: added short shallow nibble dips, side-to-side sway and rapid jitter negatives; shallow-dip FP 3.5%→1.6%, rapid-jitter FP 1.0%→0%, disappearance recall 96%, floating false triggers 0.
+- **Preview white-flash fix**: GDI off-screen double-buffered painting (no per-frame white PatBlt clear).
 - **Wedge detection fix**: radial detector now uses signed brightness-redness evidence for both pale-highlighted and red wedges (no longer treats water reflections as a wedge); drift detection is tightened (recalibrate on >=0.045 progress drop or 1 s aligned stall).
 - **Minigame policy retrained** with sensor-angle noise augmentation and the latest real failure runs.
 - **New minigame A/D control policy**: 16-dim state → 48(ReLU) → 3 actions (release/A/D), trained from simulator expert trajectories plus real debug traces; loaded by default (`--minigame-model auto`) with low-confidence fallback to the rule controller; `--minigame-model off` disables it.
 - **Bite model further trained on ordinary water flows and rapid fake-bait jitter**: added varied currents, bobber-in-current, rapid position/brightness oscillation negatives and real disappearance positives; validation false positives: water flow 4.5%→0%, bobber-in-current 35.1%→4.8%, rapid jitter 46.4%→3.3%; disappearance recall 86.7%→96.3%.
 - **Automatic sensitivity boost around the locked marker**: model blocks within ~44 px of the locked bobber marker use easier thresholds (about 9 blocks); the rest of the ROI stays conservative; a marker-connected cluster triggers from >=3 blocks / >=0.12 s while other clusters still need >=5 blocks / >=0.14 s.
-- **Connected yellow-cluster bite rule**: neighboring active blocks in the 7x5 grid form connected components; a cluster of >=5 blocks sustained for >=0.14 s is a bite, and a large cluster (>=8) triggers even if the water-reference rule disagrees; the preview shows the whole yellow cluster and `cluster=N`.
+- **Connected yellow-cluster bite rule**: neighboring active blocks in the 7x5 grid form connected components; a cluster of >=5 blocks sustained for >=0.14 s is a bite, and a large cluster (>=8) triggers even if the water-reference rule disagrees. A **sustained strong cluster** (>=7 blocks, prob>=0.95, >=0.50 s) triggers directly even when orange-water color gates never open; the preview shows the whole yellow cluster and `cluster=N`.
 - **Bite model is now a 7×5 = 35-block dense full-ROI ensemble**: the entire landing selection box of the current view is tiled with 64×64 blocks (an extra row/column between every prior pair, edge blocks flush with the box boundary), each with an independent model instance (reference, 5-frame history, floating baseline, probability); any block with a sustained bite triggers the hook.
-- **Circular model view restored**, and the LIVE preview adds `MODEL BLOCKS 7x5`: all 35 regions are shown as circular center-disk model views with probability and offset (yellow = active/triggered block).
+- **Circular model view restored**, and the LIVE preview adds `MODEL BLOCKS 7x5`: all 35 regions are shown as circular center-disk model views with probability; **prob>=0.92 lights yellow directly** (no texture threshold) and offset (yellow = active/triggered block).
 - **Vanilla A/D wedge improvements**: radial color/brightness anomaly wedge detection resistant to bright-water reflections; virtual wedge reference calibration; outward-running/progress-drop drift detection with radial re-detection first and sweep fallback; fast-fish angular-velocity feed-forward, adaptive tighter tolerance and early braking.
 - **V key and position detection**: background V-key receiver; each fishing start and each V press triggers one view/player-box/ROI/lure-position check; without V the stable view is kept.
 - **Successful fishing position memory**: within the same view/session, a landing that reaches the minigame is remembered as an auxiliary bonus but never overrides a clearly confident current peak; cleared on TAB, V view switch, 15 s without fishing, or a cast that fails back to the start prompt.
@@ -111,6 +112,52 @@ After casting, switch between the normal, reverse and facing-player views; the s
 
 ---
 
+## Models (landing / bait action / minigame control)
+
+Three lightweight pure-NumPy models are bundled under `ml/weights/` (no PyTorch/TensorFlow required):
+
+### 1. Bait landing-position model `landing_model.npz`
+
+- Purpose: locate where the bait lands after casting by scanning the entire active landing selection box;
+- Input per candidate: 64x64 patch + pre-cast water reference -> 4x16x16 channels (local contrast, pre/post gray change, colour change, center brightness);
+- Structure: `1024 -> 64(ReLU) -> 1(sigmoid)`, ~66k parameters;
+- Training (`ml/train_landing.py`): real landing labels + synthetic bobber sprites on real water textures with current/ripple/brightness/noise/rain perturbations;
+- Validation: synthetic test acc 0.993 / precision 0.975 / recall 0.983; real testpair2 error 6.8 px, testpair3 error 1.4 px;
+- Runtime: coarse ROI scan + local refine; accepts after 2 stable hits or one hit with score >=0.94, taking precedence over the hand detector; falls back to hand rules when unavailable;
+- Option: `--landing-model auto|off|path` (default auto).
+
+### 2. Bait action / bite model `bite_model.npz`
+
+- Purpose: distinguish ordinary currents, fake-bait jitter, short dips and real bites;
+- Input: 45-dim center-disk grayscale trajectory over the last 5 frames (residual, correlation, peak, center texture, brightness, frame-to-frame motion);
+- Structure: `45 -> 32(ReLU) -> 1(sigmoid)`, ~1500 parameters;
+- Multi-region: the full landing selection box of the current view is tiled as **7x5 = 35 blocks** (an extra layer between every prior pair, edges flush with the box); each block has an independent reference, 5-frame history, floating baseline and probability;
+- Training:
+  - original dark/golden true/fake bite videos;
+  - `ml/train_waterflow.py` adds varied currents, bobber-in-current, rapid fake-bait jitter, short shallow nibble dips, side sway as negatives and real disappearance positives;
+  - validation: ordinary flow FP 0%, bobber-in-current FP 1%, rapid jitter FP 0%, shallow dip FP 1.6%, disappearance recall 96%; real recordings floating false triggers 0;
+- Runtime rules:
+  - High confidence: `prob >= 0.92` lights yellow directly (texture ignored);
+  - Marker-zone auto boost (~44 px / ~9 blocks): `prob >= 0.48 & tx < 0.88` or `prob >= 0.28 & tx < 0.66`; conservative rest: `prob >= 0.72 & tx < 0.78` or `prob >= 0.52 & tx < 0.56`;
+  - Connected active components (8-neighborhood): marker cluster >=3 blocks/0.12 s, normal >=5/0.14 s, combined with the visual-disappearance guard;
+  - **Sustained strong cluster**: >=7 blocks, `prob >= 0.95`, >=0.50 s triggers directly (works on orange/acid water where colour/center-residual gates fail);
+  - Colour-disappearance, water-reference return and template-correlation-drop fallbacks remain;
+- Options: `--bite-model auto|off|path`, `--no-bite-model`.
+
+### 3. Minigame A/D control policy `minigame_policy.npz`
+
+- Purpose: play the vanilla A/D wedge minigame;
+- 16-dim state: current and predicted fish-vs-wedge error (sin/cos + linear), fish angular velocity, wedge angular velocity, wedge half width, fish progress, held key A/D/none, fast-fish flag, rotation rate;
+- 3 actions: `0=release`, `1=A (decrease wedge)`, `2=D (increase wedge)`;
+- Structure: `16 -> 48(ReLU) -> 3(softmax)`, ~900 parameters;
+- Training (`ml/train_minigame.py`): simulator expert trajectories (~60k steps) + real debug traces + angle-noise augmentation;
+- Validation: real trace action recall ~0.96-0.98; simulator closed-loop 160 episodes: expert / policy+fallback / pure policy success 1.000;
+- Runtime: loaded by default, uses model when confidence >=0.55; falls back to the rule controller when confidence is low, model missing, or during sweep/recalibration;
+- Option: `--minigame-model auto|off|path` (default auto).
+
+Also: wedge detection uses signed radial colour/brightness evidence for pale-highlighted and red wedges; after a progress rise a virtual wedge baseline is used, and slow drift is recalibrated by radial re-detection first, blind sweep as fallback.
+
+
 ## Features
 
 - **Live preview window**: an always-on-top, non-activating window with its own GUI thread (never becomes "Not Responding" when vision/capture stalls):
@@ -121,7 +168,7 @@ After casting, switch between the normal, reverse and facing-player views; the s
 - **Prompt-gated state machine** (only takes over while the fishing UI is visible):
   - `E) Cast` → `WAITING`: auto-cast
   - `E) Start Reeling` → `BOBBERING`: watch the bobber and wait for a bite
-  - Sonar dial appears → `MINIGAME`: closed-loop mouse control
+  - Sonar dial appears → `MINIGAME`: A/D wedge control
   - No prompt → `IDLE`: do nothing
 - **Pre-cast lure learning**: each time `E) Cast` appears, learns the lure hanging on the rod
   (both bright/colourful and dark-silhouette polarities) and picks the fixed landing zone for the
@@ -159,9 +206,10 @@ After casting, switch between the normal, reverse and facing-player views; the s
   - Normalized by the current cast's floating baseline;
   - A connected component (8-neighborhood) of >=5 active blocks sustained for >=0.14 s is a bite; a large cluster of >=8 triggers even when the water-reference rule disagrees, and the preview shows the full yellow cluster;
   - Single-block rules still require complete disappearance:
-    - Conservative general area: `prob ≥ 0.72 and tx < 0.78`, or strong collapse `prob ≥ 0.52 and tx < 0.56`;
-    - Marker-zone auto boost: `prob ≥ 0.48 and tx < 0.88`, or `prob ≥ 0.28 and tx < 0.66`;
-    - continuously for ≥ `0.14 s` and at least 2 frames, plus real visual disappearance of the bobber (prevents pressing E before a bite);
+    - High confidence: `prob >= 0.92` lights yellow directly;
+    - Conservative area: `prob >= 0.72 & tx < 0.78`, or `prob >= 0.52 & tx < 0.56`; marker-zone boost: `prob >= 0.48 & tx < 0.88` or `prob >= 0.28 & tx < 0.66`;
+    - Regular paths require >=0.12-0.14 s sustained plus the visual-disappearance guard;
+    - Sustained strong cluster: >=7 blocks, `prob >= 0.95`, >=0.50 s triggers directly;
   - Rule fallbacks prevent missed hooks when the tiny model or water reference disagrees:
     - **sustained colour disappearance** (coloured bobber pixels below 25% of baseline for >=3 consecutive frames) triggers the hook without requiring water-reference agreement;
     - or pre-cast water-reference return + template-correlation drop;
@@ -286,6 +334,8 @@ The start hotkey has been removed (runs on launch). For an optional manual toggl
 | `--bobber-roi` | `auto` | Auto-select fixed landing zone by camera view, or set `x0,y0,x1,y1` |
 | `--bite-model` | `auto` | Path to tiny bite model; default `ml/weights/bite_model.npz`, falls back to rules when missing |
 | `--no-bite-model` | off | Disable the tiny bite model (rules only) |
+| `--landing-model` | `auto` | Landing-position model: `auto`, `off` or model path |
+| `--minigame-model` | `auto` | Minigame A/D policy: `auto`, `off` or model path |
 | `--toggle-key` | empty | Optional manual toggle hotkey |
 | `--self-test` | — | Run built-in self-test |
 | `--analyze IMAGE` | — | Analyze an image offline and save an annotated copy |
