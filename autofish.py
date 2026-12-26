@@ -2489,6 +2489,7 @@ def main():
         'p_ref': None, 'p_ref_time': 0.0, 'last_calib': 0.0,
         'p_hist': [], 'sweep_active': False, 'sweep_since': 0.0,
         'last_drift': 0.0, 'last_rise_time': 0.0,
+        'recalib_active': False, 'recalib_since': 0.0,
     }
 
     def vanilla_release():
@@ -3089,6 +3090,8 @@ def main():
                         vst['sweep_since'] = 0.0
                         vst['last_drift'] = 0.0
                         vst['last_rise_time'] = 0.0
+                        vst['recalib_active'] = False
+                        vst['recalib_since'] = 0.0
                         play_mode = 'vanilla'
                     else:
                         mg_dial_miss_streak = 0
@@ -3217,8 +3220,13 @@ def main():
                                     vst['p_ref_time'] = now
                                     vst['last_calib'] = 0.0
                                     vst['p_hist'] = [(now, _pv)]
-                                    vst['sweep_active'] = True
+                                    # First let the radial wedge detector find
+                                    # the real wedge again; only fall back to
+                                    # blind sweep if detection stays invalid.
+                                    vst['sweep_active'] = False
                                     vst['sweep_since'] = now
+                                    vst['recalib_active'] = True
+                                    vst['recalib_since'] = now
                                     vst['last_drift'] = now
                                     vst['virt_anchor'] = 0.0
                                     vanilla_sector_hint = None
@@ -3255,6 +3263,7 @@ def main():
                                     vst['virt_time'] = now
                                     vst['virt_anchor'] = _cal_ang % 360.0
                                     vst['sweep_active'] = False
+                                    vst['recalib_active'] = False
                                     vst['last_rise_time'] = now
                                     print('[%.2f] 检测到鱼向中心移动 → 锁定扇区基准角度 %.1f°（后续持续使用）' % (
                                         now, _cal_ang % 360.0))
@@ -3287,6 +3296,16 @@ def main():
                                'width_deg': 2.0 * vst.get('virt_half', 25.0),
                                'score': 0.0, 'held': False,
                                'virtual': True}
+                    if (vst.get('recalib_active') and
+                            not vst.get('virt_active') and not args.dry_run):
+                        _recalib_ok = (sec is not None and
+                                       not sec.get('held') and
+                                       not sec.get('sweep'))
+                        if _recalib_ok:
+                            vst['recalib_active'] = False
+                            vst['sweep_active'] = False
+                        elif now - vst.get('recalib_since', 0.0) > 0.25:
+                            vst['sweep_active'] = True
                     if (vst.get('sweep_active') and
                             not vst.get('virt_active') and
                             fish is not None and not args.dry_run):
@@ -3391,6 +3410,7 @@ def main():
                             'vanilla_calibrated': bool(vst.get('virt_active')),
                             'vanilla_rate': round(vst.get('rate', 60.0), 1),
                             'vanilla_sweep': bool(vst.get('sweep_active')),
+                            'vanilla_recalib': bool(vst.get('recalib_active')),
                         })
                 elif fish is not None and dial is not None and last_fish_angle is not None and not args.dry_run:
                     # Closed-loop mouse tracking on the center->fish line.
