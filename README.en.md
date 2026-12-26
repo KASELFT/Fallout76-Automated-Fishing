@@ -20,6 +20,7 @@
 ## Update summary
 
 - **Bite detection now triggers correctly in all views (reverse / facing / after V switch)**: model decisions are no longer disabled for the synthetic post-cast reference.
+- **Bite model further trained on ordinary water flows and rapid fake-bait jitter**: added varied currents, bobber-in-current, rapid position/brightness oscillation negatives and real disappearance positives; validation false positives: water flow 4.5%→0%, bobber-in-current 35.1%→4.8%, rapid jitter 46.4%→3.3%; disappearance recall 86.7%→96.3%.
 - **Automatic sensitivity boost around the locked marker**: model blocks within ~44 px of the locked bobber marker use easier thresholds (about 9 blocks); the rest of the ROI stays conservative; a marker-connected cluster triggers from >=3 blocks / >=0.12 s while other clusters still need >=5 blocks / >=0.14 s.
 - **Connected yellow-cluster bite rule**: neighboring active blocks in the 7x5 grid form connected components; a cluster of >=5 blocks sustained for >=0.14 s is a bite, and a large cluster (>=8) triggers even if the water-reference rule disagrees; the preview shows the whole yellow cluster and `cluster=N`.
 - **Bite model is now a 7×5 = 35-block dense full-ROI ensemble**: the entire landing selection box of the current view is tiled with 64×64 blocks (an extra row/column between every prior pair, edge blocks flush with the box boundary), each with an independent model instance (reference, 5-frame history, floating baseline, probability); any block with a sustained bite triggers the hook.
