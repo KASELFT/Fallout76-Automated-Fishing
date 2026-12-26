@@ -2468,6 +2468,10 @@ def main():
             vst['held'] = None
 
     print('=' * 60)
+    print(' 注意事项:')
+    print('  1. 尽量选择水面干净、开阔、没有漂浮物/水草/浮木/岩石倒影的钓点')
+    print('  2. 鱼漂/鱼饵请使用与钓点水面和背景颜色完全不同的颜色')
+    print('')
     print(' Fallout 76 自动钓鱼')
     cw, ch, sx, sy = get_client_geometry(hwnd)
     print(' 客户区: %dx%d' % (cw, ch))
