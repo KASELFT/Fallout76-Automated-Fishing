@@ -4150,10 +4150,21 @@ class BobberTracker:
         _cmin = 3 if _cmarker else 5
         _chold = 0.12 if _cmarker else 0.14
         _cbig = 5 if _cmarker else 8
-        cluster_ok = bool(model_decision_enabled and self.model_base is not None and
-                          _csize >= _cmin and self.disappear_frames >= 2 and
-                          hold_s >= _chold and visually_gone and
-                          (disappeared_ok or _csize >= _cbig))
+        # Sustained large yellow cluster: real fish bites in colored/acid
+        # water show a connected cluster of >=7 blocks with prob~1.0 and
+        # deeply collapsed texture lasting ~1s.  Short flowing-water bursts
+        # (<=0.48 s, <=6 blocks) do NOT satisfy this; so this path can fire
+        # even when center-color presence stays high on orange water.
+        sustained_cluster = bool(
+            model_decision_enabled and self.model_base is not None and
+            _csize >= 7 and self.disappear_frames >= 2 and hold_s >= 0.50 and
+            prob is not None and prob >= 0.95 and
+            tex_avg is not None and tex_avg < 0.58)
+        cluster_ok = bool((model_decision_enabled and self.model_base is not None and
+                           _csize >= _cmin and self.disappear_frames >= 2 and
+                           hold_s >= _chold and visually_gone and
+                           (disappeared_ok or _csize >= _cbig)) or
+                          sustained_cluster)
         # Otherwise fall back to the rule detector even when the model is
         # loaded: some bobbers/scenes are rejected by the tiny model, and the
         # rule path is what catches those real bites.
@@ -4170,6 +4181,7 @@ class BobberTracker:
                 'water_diff': water_diff, 'water_corr': water_corr,
                 'color_diff': color_diff, 'prob': prob,
                 'model_hit': model_ok, 'model_cluster': cluster_ok,
+                'model_sustained': sustained_cluster,
                 'cluster_size': _csize,
                 'cluster_marker': _cmarker,
                 'hold': hold_s, 'tex_avg': tex_avg,
