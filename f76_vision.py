@@ -3522,6 +3522,7 @@ class BobberTracker:
         peak_ratio = None
         tex_avg = None
         self._mb_active = False
+        self._mb_cluster_size = 0
         self._mb_strong = False
         self._mb_gray = False
         self._mb_prob = None
@@ -3709,27 +3710,46 @@ class BobberTracker:
                 self._mb_gray = _any_gray
                 self._mb_prob = _max_prob
                 self._mb_tex = _max_tex
-                # Preview highlight policy: many overlapping blocks can see
-                # the same bite simultaneously.  Detection still uses ANY
-                # active block, but visually highlight only the strongest
-                # active block (with hysteresis) so the preview does not show
-                # a large flickering yellow area.
-                _hl_idx = None
-                if self._mb_active and _bb['active']:
-                    _prev_hl = getattr(self, '_highlight_block_idx', None)
-                    if (_prev_hl is not None and
-                            0 <= _prev_hl < len(self.model_blocks) and
-                            self.model_blocks[_prev_hl].get('active') and
-                            self.model_blocks[_prev_hl].get('frames', 0) >=
-                            max(1, _bb.get('frames', 1) - 2)):
-                        _hl_idx = _prev_hl
-                    else:
-                        _hl_idx = _bb['idx']
-                self._highlight_block_idx = _hl_idx
+                # A real bite makes a CONNECTED CLUSTER of overlapping
+                # blocks go active together (the large yellow patch in the
+                # 7x5 preview).  Compute the largest 8-connected component of
+                # active blocks; an associated cluster is itself a bite
+                # signal (not only a single block).
+                _cols_c = 7
+                _act_set = {int(_b3['idx']) for _b3 in self.model_blocks
+                            if _b3.get('active')}
+                _seen = set()
+                _cluster = []
+                for _st in _act_set:
+                    if _st in _seen:
+                        continue
+                    _stack = [_st]
+                    _comp = []
+                    _seen.add(_st)
+                    while _stack:
+                        _cur = _stack.pop()
+                        _comp.append(_cur)
+                        _cr, _cc = divmod(_cur, _cols_c)
+                        for _dr in (-1, 0, 1):
+                            for _dc in (-1, 0, 1):
+                                if _dr == 0 and _dc == 0:
+                                    continue
+                                _nr, _nc = _cr + _dr, _cc + _dc
+                                if not (0 <= _nr < 5 and 0 <= _nc < _cols_c):
+                                    continue
+                                _ni = _nr * _cols_c + _nc
+                                if _ni in _act_set and _ni not in _seen:
+                                    _seen.add(_ni)
+                                    _stack.append(_ni)
+                    if len(_comp) > len(_cluster):
+                        _cluster = _comp
+                self._mb_cluster_size = len(_cluster)
+                self.last_model_cluster = _cluster
+                self.last_model_cluster_size = len(_cluster)
                 for _snap in _blocks_snapshot:
                     _snap['active_raw'] = bool(_snap.get('active'))
-                    _snap['active'] = bool(_hl_idx is not None and
-                                           _snap.get('idx') == _hl_idx)
+                    # Show the whole associated yellow cluster in the preview.
+                    _snap['active'] = bool(_snap.get('active_raw'))
                 self.last_model_blocks = _blocks_snapshot
                 self.last_model_block = _bb['idx']
                 self.last_model_ref = _bb['ref']
@@ -3924,10 +3944,21 @@ class BobberTracker:
         model_ok = bool(model_decision_enabled and self.model_base is not None and
                         self.disappear_frames >= 2 and hold_s >= 0.12 and
                         disappeared_ok)
+        # Associated-cluster bite rule: a large connected group (>=3 blocks)
+        # of active yellow regions, sustained for >=0.10 s, is itself a bite
+        # (the user-visible large yellow patch).  Larger clusters (>=5) can
+        # trigger even when the colour/water rule disagrees, which keeps
+        # reverse/facing/V-switched views reliable.
+        _csize = int(getattr(self, '_mb_cluster_size', 0))
+        cluster_ok = bool(model_decision_enabled and self.model_base is not None and
+                          _csize >= 3 and self.disappear_frames >= 2 and
+                          hold_s >= 0.10 and
+                          (disappeared_ok or _csize >= 5))
         # Otherwise fall back to the rule detector even when the model is
         # loaded: some bobbers/scenes are rejected by the tiny model, and the
         # rule path is what catches those real bites.
-        bite = bool((model_ok or rule_ok) if model_decision_enabled else rule_ok)
+        bite = bool((model_ok or cluster_ok or rule_ok)
+                    if model_decision_enabled else rule_ok)
         if bite:
             self.triggered = True
         return {'state': 'locked', 'bite': bite, 'count': color_count,
@@ -3935,6 +3966,8 @@ class BobberTracker:
                 'miss_frames': self.miss_frames, 'corr': corr,
                 'water_diff': water_diff, 'water_corr': water_corr,
                 'color_diff': color_diff, 'prob': prob,
-                'model_hit': model_ok, 'hold': hold_s, 'tex_avg': tex_avg,
+                'model_hit': model_ok, 'model_cluster': cluster_ok,
+                'cluster_size': _csize,
+                'hold': hold_s, 'tex_avg': tex_avg,
                 'wd_ratio': wd_ratio, 'peak_ratio': peak_ratio,
                 'x': self.locked[0] / self.lock_scale, 'y': self.locked[1] / self.lock_scale}

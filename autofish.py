@@ -673,8 +673,9 @@ def _draw_model_blocks_row(bobber, canvas, y0=390):
     """Draw all block-model visions (7x5 = 35 full-ROI regions, circular)."""
     blocks = getattr(bobber, 'last_model_blocks', None) or []
     _n = len(blocks) if blocks else 35
+    _csz = int(getattr(bobber, 'last_model_cluster_size', 0) or 0)
     cv2.putText(canvas,
-                'MODEL BLOCKS 7x5 = %d regions - dense full landing ROI coverage (yellow=active/bite, green=normal)' % _n,
+                'MODEL BLOCKS 7x5 = %d regions - full ROI (yellow active cluster=%d = BITE, green normal)' % (_n, _csz),
                 (14, y0 + 18), cv2.FONT_HERSHEY_SIMPLEX, 0.46,
                 (0, 255, 255), 1, cv2.LINE_AA)
     if not blocks:
@@ -903,10 +904,11 @@ def _draw_live_preview(frame, state, prompts, dial, fish, ball, binfo,
     if binfo and binfo.get('state') == 'locked':
         def _f(v):
             return ('%.2f' % v) if v is not None else '-'
-        ml.append('MODEL  prob=%s  tx=%s  hold=%.2fs  hit=%s' % (
+        ml.append('MODEL  prob=%s  tx=%s  hold=%.2fs  hit=%s cluster=%s(%s)' % (
             _f(binfo.get('prob')), _f(binfo.get('tex_avg')),
             float(binfo.get('hold', 0.0) or 0.0),
-            bool(binfo.get('model_hit'))))
+            bool(binfo.get('model_hit')),
+            bool(binfo.get('model_cluster')), binfo.get('cluster_size', 0)))
         ml.append('WD=%s  CD=%s  corr=%.2f  miss=%s' % (
             _f(binfo.get('water_diff')), _f(binfo.get('color_diff')),
             float(binfo.get('corr', 0.0) or 0.0),
