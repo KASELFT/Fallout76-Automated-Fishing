@@ -2438,6 +2438,8 @@ def main():
         'virt_active': False, 'virt_angle': 0.0, 'virt_time': 0.0,
         'virt_anchor': 0.0, 'virt_half': 25.0, 'rate': 60.0,
         'p_ref': None, 'p_ref_time': 0.0, 'last_calib': 0.0,
+        'p_hist': [], 'sweep_active': False, 'sweep_since': 0.0,
+        'last_drift': 0.0, 'last_rise_time': 0.0,
     }
 
     def vanilla_release():
@@ -3033,6 +3035,11 @@ def main():
                         vst['p_ref'] = None
                         vst['p_ref_time'] = 0.0
                         vst['last_calib'] = 0.0
+                        vst['p_hist'] = []
+                        vst['sweep_active'] = False
+                        vst['sweep_since'] = 0.0
+                        vst['last_drift'] = 0.0
+                        vst['last_rise_time'] = 0.0
                         play_mode = 'vanilla'
                     else:
                         mg_dial_miss_streak = 0
@@ -3136,6 +3143,40 @@ def main():
                     # keep a virtual wedge angle (updated from A/D key motion)
                     # so red-water reflections cannot pin the controller to a
                     # false red blob when the real wedge turns pale/highlight.
+                    if fish is not None and not args.dry_run:
+                        try:
+                            _pv = float(fish.get('progress', 0.0))
+                            _fa = float(fish.get('angle_deg', 0.0))
+                            # Sliding progress history for drift detection.
+                            _ph = vst.setdefault('p_hist', [])
+                            _ph.append((now, _pv))
+                            _ph[:] = [(t_, p_) for (t_, p_) in _ph
+                                      if now - t_ <= 0.9]
+                            if vst.get('virt_active') and len(_ph) >= 3:
+                                _pmax = max(p_ for (_t, p_) in _ph)
+                                if (_pmax - _pv >= 0.08 and
+                                        now - vst.get('last_drift', 0.0) >= 1.0 and
+                                        now - vst.get('last_rise_time', 0.0) >= 0.35):
+                                    # Fish is running outward while virtual
+                                    # wedge thought it was aligned: the
+                                    # virtual angle has drifted from the real
+                                    # wedge.  Drop the anchor and re-walk /
+                                    # recalibrate instead of standing still.
+                                    vst['virt_active'] = False
+                                    vst['virt_angle'] = 0.0
+                                    vst['p_ref'] = None
+                                    vst['p_ref_time'] = now
+                                    vst['last_calib'] = 0.0
+                                    vst['p_hist'] = [(now, _pv)]
+                                    vst['sweep_active'] = True
+                                    vst['sweep_since'] = now
+                                    vst['last_drift'] = now
+                                    vst['virt_anchor'] = 0.0
+                                    vanilla_sector_hint = None
+                                    vanilla_sector_hint_time = 0.0
+                                    print('[%.2f] 进度持续下降（鱼向外跑）→ 判定扇区位置漂移，重新走位校准' % now)
+                        except Exception:
+                            pass
                     if (fish is not None and not args.dry_run and
                             not vst.get('virt_active')):
                         try:
@@ -3164,6 +3205,8 @@ def main():
                                     vst['virt_angle'] = _cal_ang % 360.0
                                     vst['virt_time'] = now
                                     vst['virt_anchor'] = _cal_ang % 360.0
+                                    vst['sweep_active'] = False
+                                    vst['last_rise_time'] = now
                                     print('[%.2f] 检测到鱼向中心移动 → 锁定扇区基准角度 %.1f°（后续持续使用）' % (
                                         now, _cal_ang % 360.0))
                                     vst['last_calib'] = now
@@ -3195,6 +3238,17 @@ def main():
                                'width_deg': 2.0 * vst.get('virt_half', 25.0),
                                'score': 0.0, 'held': False,
                                'virtual': True}
+                    if (vst.get('sweep_active') and
+                            not vst.get('virt_active') and
+                            fish is not None and not args.dry_run):
+                        # Re-walk calibration: keep rotating in one direction
+                        # until progress rises (wedge touches fish), then the
+                        # progress-rise anchor above locks the new reference.
+                        _fa_s = float(fish.get('angle_deg', 0.0))
+                        sec = {'center_deg': (_fa_s - 90.0) % 360.0,
+                               'half_deg': 18.0, 'width_deg': 36.0,
+                               'score': 1.0, 'held': False,
+                               'sweep': True}
                     if fish is None or sec is None or args.dry_run:
                         hold_ok = (fish is None and not args.dry_run and
                                    vst.get('held') is not None and
@@ -3287,6 +3341,7 @@ def main():
                                                     if vst.get('virt_active') else None),
                             'vanilla_calibrated': bool(vst.get('virt_active')),
                             'vanilla_rate': round(vst.get('rate', 60.0), 1),
+                            'vanilla_sweep': bool(vst.get('sweep_active')),
                         })
                 elif fish is not None and dial is not None and last_fish_angle is not None and not args.dry_run:
                     # Closed-loop mouse tracking on the center->fish line.
