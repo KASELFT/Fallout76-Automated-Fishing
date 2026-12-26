@@ -1124,7 +1124,7 @@ class LivePreview:
                 cw, ch, cx, cy = get_client_geometry(self.game_hwnd)
             except Exception:
                 cw = ch = cx = cy = 0
-        aspect = (1080.0 / 1188.0) if snap else (1080.0 / 370.0)
+        aspect = (1080.0 / 1188.0) if snap else (1080.0 / 540.0)
         max_inner_w = 900 if snap else 1080
         if cw > 0 and ch > 0 and (sw - (cx + cw) >= 720 or cx >= 720):
             right = sw - (cx + cw)
