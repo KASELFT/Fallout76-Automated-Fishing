@@ -3302,9 +3302,13 @@ def main():
                                       if now - t_ <= 0.9]
                             if vst.get('virt_active') and len(_ph) >= 3:
                                 _pmax = max(p_ for (_t, p_) in _ph)
-                                if (_pmax - _pv >= 0.08 and
-                                        now - vst.get('last_drift', 0.0) >= 1.0 and
-                                        now - vst.get('last_rise_time', 0.0) >= 0.35):
+                                _slow_stall = bool(
+                                    now - vst.get('last_rise_time', 0.0) >= 1.0 and
+                                    vst.get('p_ref') is not None and
+                                    _pv <= float(vst['p_ref']) + 0.015)
+                                if ((_pmax - _pv >= 0.045 or _slow_stall) and
+                                        now - vst.get('last_drift', 0.0) >= 0.9 and
+                                        now - vst.get('last_rise_time', 0.0) >= 0.30):
                                     # Fish is running outward while virtual
                                     # wedge thought it was aligned: the
                                     # virtual angle has drifted from the real

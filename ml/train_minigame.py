@@ -121,6 +121,16 @@ def collect_sim_data(rng, episodes=260, explore=0.14):
                                  o['half'], o['held'], o['fast'], o['rate'])
             X.append(feats_from_obs(o))
             y.append(hand)
+            # Sensor-noise augmentation: the wedge detector/angle estimate
+            # can jitter by a few degrees on bright water.
+            if rng.random() < 0.12:
+                o2 = dict(o)
+                o2['err'] = o['err'] + float(rng.normal(0, 4.0))
+                o2['err_pred'] = o['err_pred'] + float(rng.normal(0, 4.0))
+                o2['fvel'] = o['fvel'] + float(rng.normal(0, 8.0))
+                o2['wvel'] = o['wvel'] + float(rng.normal(0, 10.0))
+                X.append(feats_from_obs(o2))
+                y.append(hand)
             if rng.random() < explore:
                 act = int(rng.integers(0, 3))
             else:

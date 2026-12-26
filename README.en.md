@@ -20,6 +20,8 @@
 ## Update summary
 
 - **Bite detection now triggers correctly in all views (reverse / facing / after V switch)**: model decisions are no longer disabled for the synthetic post-cast reference.
+- **Wedge detection fix**: radial detector now uses signed brightness-redness evidence for both pale-highlighted and red wedges (no longer treats water reflections as a wedge); drift detection is tightened (recalibrate on >=0.045 progress drop or 1 s aligned stall).
+- **Minigame policy retrained** with sensor-angle noise augmentation and the latest real failure runs.
 - **New minigame A/D control policy**: 16-dim state → 48(ReLU) → 3 actions (release/A/D), trained from simulator expert trajectories plus real debug traces; loaded by default (`--minigame-model auto`) with low-confidence fallback to the rule controller; `--minigame-model off` disables it.
 - **Bite model further trained on ordinary water flows and rapid fake-bait jitter**: added varied currents, bobber-in-current, rapid position/brightness oscillation negatives and real disappearance positives; validation false positives: water flow 4.5%→0%, bobber-in-current 35.1%→4.8%, rapid jitter 46.4%→3.3%; disappearance recall 86.7%→96.3%.
 - **Automatic sensitivity boost around the locked marker**: model blocks within ~44 px of the locked bobber marker use easier thresholds (about 9 blocks); the rest of the ROI stays conservative; a marker-connected cluster triggers from >=3 blocks / >=0.12 s while other clusters still need >=5 blocks / >=0.14 s.

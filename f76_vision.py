@@ -822,15 +822,17 @@ class Vision:
 
     def find_vanilla_sector_radial(self, frame, cx, cy, r,
                                    hint=None, hint_half=25.0, hint_age=0.0):
-        """Wedge detection via radial color/brightness anomaly.
+        """Wedge detection via signed radial brightness/colour evidence.
 
-        Orange/red water makes a pure red mask cover huge arcs and report
-        false wedge angles.  The real wedge is a translucent overlay whose
-        color/brightness change is consistent across ALL radii at the same
-        angle.  Subtract each radius' circular median, average |anomaly| over
-        radii, then find the best contiguous angular run.  Works for both the
-        red wedge and the pale highlighted wedge; returns None on mod dials
-        (no wedge).
+        The wedge is a translucent overlay that is consistently brighter and
+        differently coloured across all radii at the same angle, either:
+          * pale highlighted wedge: brighter + less red/more neutral (common
+            on bright acid/orange water), or
+          * red wedge: brighter + more red.
+        For each radius subtract the circular median, keep SIGNED deviations,
+        average over radii, smooth over angle and pick the best contiguous arc.
+        The old unsigned |deviation| score matched bright water reflections and
+        returned badly wrong angles on pale wedges.
         """
         h, w = frame.shape[:2]
         if any(v is None for v in (cx, cy, r)) or r <= 8:
@@ -841,51 +843,82 @@ class Vision:
             rr = frame[:, :, 2].astype(np.float32)
             red_ex = rr - 0.5 * (g + b)
             lum = 0.3 * rr + 0.59 * g + 0.11 * b
-            rads = np.linspace(0.36, 0.94, 24) * r
+            rads = np.linspace(0.34, 0.90, 20) * r
             angs = np.arange(360.0)
-            profs = []
-            for ch in (red_ex, lum):
-                pr = np.zeros((len(rads), 360), np.float32)
-                for j, rad in enumerate(rads):
-                    xs = np.rint(cx + rad * np.cos(np.radians(angs))).astype(np.int32)
-                    ys = np.rint(cy + rad * np.sin(np.radians(angs))).astype(np.int32)
-                    ok = (xs >= 0) & (xs < w) & (ys >= 0) & (ys < h)
-                    if ok.any():
-                        pr[j, ok] = ch[ys[ok], xs[ok]]
+            rad_ang = np.deg2rad(angs)
+            ca = np.cos(rad_ang); sa = np.sin(rad_ang)
+            xs_all = np.clip(np.rint(cx + rads[:, None] * ca[None, :]).astype(np.int32),
+                             0, w - 1)
+            ys_all = np.clip(np.rint(cy + rads[:, None] * sa[None, :]).astype(np.int32),
+                             0, h - 1)
+            prs = {}
+            for name, ch in (('red', red_ex), ('lum', lum)):
+                pr = ch[ys_all, xs_all]
                 med = np.median(pr, axis=1, keepdims=True)
-                an = np.clip(np.abs(pr - med), 0.0, None).mean(axis=0)
-                sm = np.array([an[np.arange(i - 3, i + 4) % 360].mean()
+                d = pr - med
+                # vectorized angular smoothing per radius
+                ds = np.zeros_like(d)
+                for _sh in range(-4, 5):
+                    ds += np.roll(d, _sh, axis=1)
+                ds /= 9.0
+                prs[name] = ds
+            dl = prs['lum']; dr = prs['red']
+            # pale overlay: brighter and less red-excess; red overlay: brighter
+            # and more red-excess.  Keep both hypotheses.
+            ev_pale = (np.clip(dl, 0.0, None) +
+                       0.8 * np.clip(-dr, 0.0, None)).mean(axis=0)
+            ev_red = (0.6 * np.clip(dl, 0.0, None) +
+                      1.2 * np.clip(dr, 0.0, None)).mean(axis=0)
+            profiles = {}
+            for mode, ev in (('pale', ev_pale), ('red', ev_red)):
+                sm = np.array([ev[np.arange(i - 3, i + 4) % 360].mean()
                                for i in range(360)], np.float32)
                 mx = float(sm.max()) or 1.0
-                profs.append(sm / mx)
-            p = profs[0] + profs[1]
-            sm = np.array([p[np.arange(i - 3, i + 4) % 360].mean()
-                           for i in range(360)], np.float32)
-            thr = max(0.4, float(sm.max()) * 0.35)
-            mask = sm >= thr
-            if bool(mask.all()) or int(mask.sum()) < 12:
-                return None
-            start = int(np.where(~mask)[0][0])
-            runs = []
-            cur = 0; st = 0
-            for k in range(1, 361):
-                idx = (start + k) % 360
-                if mask[idx]:
-                    if cur == 0:
-                        st = k
-                    cur += 1
-                elif cur:
-                    runs.append((st, cur)); cur = 0
-            if cur:
-                runs.append((st, cur))
+                profiles[mode] = sm / mx
             cands = []
-            for st, ln in runs:
-                if ln < 18 or ln > 130:
+            for mode, p in profiles.items():
+                mask = p >= 0.42
+                if bool(mask.all()) or int(mask.sum()) < 16:
                     continue
-                sc = float(np.mean([p[(start + st + j) % 360]
-                                    for j in range(ln)]))
-                cen = (start + st + (ln - 1) / 2.0) % 360.0
-                cands.append((sc, ln, cen))
+                start = int(np.where(~mask)[0][0])
+                runs = []
+                cur = 0; st = 0
+                for k in range(1, 361):
+                    idx = (start + k) % 360
+                    if mask[idx]:
+                        if cur == 0:
+                            st = k
+                        cur += 1
+                    elif cur:
+                        runs.append((st, cur)); cur = 0
+                if cur:
+                    runs.append((st, cur))
+                for st, ln in runs:
+                    if ln < 18 or ln > 100:
+                        continue
+                    idxs = [(start + st + j) % 360 for j in range(ln)]
+                    sc = float(p[idxs].mean())
+                    cen = (start + st + (ln - 1) / 2.0) % 360.0
+                    # width prior: vanilla wedge is roughly 30-65 degrees
+                    wpen = 1.0 - 0.25 * min(1.0, abs(ln - 42.0) / 58.0)
+                    cands.append((sc * wpen, sc, ln, cen, mode))
+                    # also allow sub-runs if a run is broader than the wedge
+                    if ln > 55:
+                        for halfw in (20, 24, 28):
+                            l2 = 2 * halfw
+                            if ln <= l2:
+                                continue
+                            # find the best window of length l2 inside run
+                            best_sc = -1.0; best_s = st
+                            for off in range(0, ln - l2 + 1, 2):
+                                i2 = [(start + st + off + j) % 360
+                                      for j in range(l2)]
+                                s2 = float(p[i2].mean())
+                                if s2 > best_sc:
+                                    best_sc = s2; best_s = st + off
+                            sc2 = best_sc
+                            c2 = (start + best_s + (l2 - 1) / 2.0) % 360.0
+                            cands.append((sc2, sc2, l2, c2, mode))
             if not cands:
                 return None
             _hint_ok = (hint is not None and hint_age <= 0.55)
@@ -895,24 +928,29 @@ class Vision:
                          'half_deg': float(hint_half),
                          'width_deg': 2.0 * float(hint_half),
                          'score': 0.0, 'red_frac': 0.0, 'held': True,
-                         'radial': True}
-                _max_jump = min(55.0, 16.0 + 90.0 * max(0.0, float(hint_age)))
+                         'radial': True, 'mode': 'held'}
+                _max_jump = min(50.0, 14.0 + 80.0 * max(0.0, float(hint_age)))
                 near = []
-                for sc, ln, cen in cands:
+                for wsc, sc, ln, cen, mode in cands:
                     dist = abs(((cen - float(hint) + 180.0) % 360.0) - 180.0)
-                    if dist <= _max_jump and sc >= 0.75:
-                        near.append((sc, ln, cen))
+                    if dist <= _max_jump and sc >= 0.68:
+                        near.append((wsc, sc, ln, cen, mode))
                 if near:
-                    sc, ln, cen = max(near)
+                    wsc, sc, ln, cen, mode = max(near)
+                elif hint_age >= 0.18:
+                    # Hint is stale/wrong: re-acquire globally instead of
+                    # freezing on a bad angle for the full hint window.
+                    wsc, sc, ln, cen, mode = max(cands)
                 else:
                     return dict(_held)
             else:
-                sc, ln, cen = max(cands)
-            if sc < 0.72:
+                wsc, sc, ln, cen, mode = max(cands)
+            if sc < 0.66:
                 return None
             return {'center_deg': float(cen), 'half_deg': ln / 2.0,
                     'width_deg': float(ln), 'score': float(sc),
-                    'red_frac': 0.0, 'held': False, 'radial': True}
+                    'red_frac': 0.0, 'held': False, 'radial': True,
+                    'mode': mode}
         except Exception:
             return None
 
