@@ -4159,7 +4159,7 @@ class BobberTracker:
             model_decision_enabled and self.model_base is not None and
             _csize >= 7 and self.disappear_frames >= 2 and hold_s >= 0.50 and
             prob is not None and prob >= 0.95 and
-            tex_avg is not None and tex_avg < 0.58)
+            tex_avg is not None and tex_avg < 0.70)
         cluster_ok = bool((model_decision_enabled and self.model_base is not None and
                            _csize >= _cmin and self.disappear_frames >= 2 and
                            hold_s >= _chold and visually_gone and
