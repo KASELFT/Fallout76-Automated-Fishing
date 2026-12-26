@@ -821,6 +821,102 @@ class Vision:
         angle = math.degrees(math.atan2(py - lcy, px - lcx)) % 360.0
         return {'x': gx, 'y': gy, 'angle_deg': angle, 'radius': rr, 'area': area}
 
+    def find_vanilla_sector_radial(self, frame, cx, cy, r,
+                                   hint=None, hint_half=25.0, hint_age=0.0):
+        """Wedge detection via radial color/brightness anomaly.
+
+        Orange/red water makes a pure red mask cover huge arcs and report
+        false wedge angles.  The real wedge is a translucent overlay whose
+        color/brightness change is consistent across ALL radii at the same
+        angle.  Subtract each radius' circular median, average |anomaly| over
+        radii, then find the best contiguous angular run.  Works for both the
+        red wedge and the pale highlighted wedge; returns None on mod dials
+        (no wedge).
+        """
+        h, w = frame.shape[:2]
+        if any(v is None for v in (cx, cy, r)) or r <= 8:
+            return None
+        try:
+            b = frame[:, :, 0].astype(np.float32)
+            g = frame[:, :, 1].astype(np.float32)
+            rr = frame[:, :, 2].astype(np.float32)
+            red_ex = rr - 0.5 * (g + b)
+            lum = 0.3 * rr + 0.59 * g + 0.11 * b
+            rads = np.linspace(0.36, 0.94, 24) * r
+            angs = np.arange(360.0)
+            profs = []
+            for ch in (red_ex, lum):
+                pr = np.zeros((len(rads), 360), np.float32)
+                for j, rad in enumerate(rads):
+                    xs = np.rint(cx + rad * np.cos(np.radians(angs))).astype(np.int32)
+                    ys = np.rint(cy + rad * np.sin(np.radians(angs))).astype(np.int32)
+                    ok = (xs >= 0) & (xs < w) & (ys >= 0) & (ys < h)
+                    if ok.any():
+                        pr[j, ok] = ch[ys[ok], xs[ok]]
+                med = np.median(pr, axis=1, keepdims=True)
+                an = np.clip(np.abs(pr - med), 0.0, None).mean(axis=0)
+                sm = np.array([an[np.arange(i - 3, i + 4) % 360].mean()
+                               for i in range(360)], np.float32)
+                mx = float(sm.max()) or 1.0
+                profs.append(sm / mx)
+            p = profs[0] + profs[1]
+            sm = np.array([p[np.arange(i - 3, i + 4) % 360].mean()
+                           for i in range(360)], np.float32)
+            thr = max(0.4, float(sm.max()) * 0.35)
+            mask = sm >= thr
+            if bool(mask.all()) or int(mask.sum()) < 12:
+                return None
+            start = int(np.where(~mask)[0][0])
+            runs = []
+            cur = 0; st = 0
+            for k in range(1, 361):
+                idx = (start + k) % 360
+                if mask[idx]:
+                    if cur == 0:
+                        st = k
+                    cur += 1
+                elif cur:
+                    runs.append((st, cur)); cur = 0
+            if cur:
+                runs.append((st, cur))
+            cands = []
+            for st, ln in runs:
+                if ln < 18 or ln > 130:
+                    continue
+                sc = float(np.mean([p[(start + st + j) % 360]
+                                    for j in range(ln)]))
+                cen = (start + st + (ln - 1) / 2.0) % 360.0
+                cands.append((sc, ln, cen))
+            if not cands:
+                return None
+            _hint_ok = (hint is not None and hint_age <= 0.55)
+            _held = None
+            if _hint_ok:
+                _held = {'center_deg': float(hint) % 360.0,
+                         'half_deg': float(hint_half),
+                         'width_deg': 2.0 * float(hint_half),
+                         'score': 0.0, 'red_frac': 0.0, 'held': True,
+                         'radial': True}
+                _max_jump = min(55.0, 16.0 + 90.0 * max(0.0, float(hint_age)))
+                near = []
+                for sc, ln, cen in cands:
+                    dist = abs(((cen - float(hint) + 180.0) % 360.0) - 180.0)
+                    if dist <= _max_jump and sc >= 0.75:
+                        near.append((sc, ln, cen))
+                if near:
+                    sc, ln, cen = max(near)
+                else:
+                    return dict(_held)
+            else:
+                sc, ln, cen = max(cands)
+            if sc < 0.72:
+                return None
+            return {'center_deg': float(cen), 'half_deg': ln / 2.0,
+                    'width_deg': float(ln), 'score': float(sc),
+                    'red_frac': 0.0, 'held': False, 'radial': True}
+        except Exception:
+            return None
+
     def find_vanilla_sector(self, frame, cx, cy, r, hint=None, hint_half=25.0, hint_age=0.0):
         """Find the red wedge of the vanilla (no-mod) fishing minigame.
 
@@ -834,6 +930,12 @@ class Vision:
             return None
         if r <= 8:
             return None
+        # Robust radial color/brightness anomaly detector first.
+        _rad = self.find_vanilla_sector_radial(
+            frame, cx, cy, r, hint=hint, hint_half=hint_half,
+            hint_age=hint_age)
+        if _rad is not None:
+            return _rad
         x0 = max(0, int(cx - r * 1.02))
         x1 = min(w, int(cx + r * 1.02) + 1)
         y0 = max(0, int(cy - r * 1.02))

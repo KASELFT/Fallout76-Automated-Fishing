@@ -2459,6 +2459,7 @@ def main():
     vanilla_sector_hint = None
     vanilla_sector_half = 25.0
     vanilla_sector_hint_time = 0.0
+    mod_wedge_hits = 0
     vst = {
         'held': None, 'angle': None, 'time': 0.0, 'vel': 0.0,
         'flip': bool(args.vanilla_invert), 'wrong': 0,
@@ -2713,6 +2714,23 @@ def main():
                         vanilla_sector_half = sec.get('half_deg', vanilla_sector_half)
                         if not sec.get('held'):
                             vanilla_sector_hint_time = now
+                elif play_mode == 'mod' and args.game_mode == 'auto':
+                    _rad = v.find_vanilla_sector_radial(
+                        dframe, dcx_d, dcy_d, dr_d)
+                    if (_rad is not None and not _rad.get('held', False) and
+                            _rad.get('score', 0.0) >= 1.0 and
+                            18.0 <= _rad.get('width_deg', 0.0) <= 110.0):
+                        mod_wedge_hits += 1
+                        if mod_wedge_hits >= 2:
+                            play_mode = 'vanilla'
+                            vanilla_sector = _rad
+                            vanilla_sector_hint = _rad['center_deg']
+                            vanilla_sector_half = _rad.get('half_deg', 25.0)
+                            vanilla_sector_hint_time = now
+                            mod_wedge_hits = 0
+                            vanilla_release()
+                    else:
+                        mod_wedge_hits = 0
                 if play_mode != 'vanilla':
                     if not ball_init_sent:
                         ball = None
@@ -3042,6 +3060,7 @@ def main():
                             vanilla_sector_hint = None
                             vanilla_sector_hint_time = 0.0
                         vanilla_sector_half = 25.0
+                        mod_wedge_hits = 0
                         mouse_driver.clear_pending()
                         last_init_shove = now
                         last_fish_p = None
