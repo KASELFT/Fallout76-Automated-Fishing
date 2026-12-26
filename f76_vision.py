@@ -1151,6 +1151,11 @@ class BobberTracker:
         self.landing_model = None
         self._landing_last = None
         self._landing_hits = 0
+        # Center-disk presence baseline (robust on colored/orange water)
+        self.center_diff_base = None
+        self._center_base_samples = []
+        self._center_gone_streak = 0
+        self._center_diff_last = None
         # Optional bobber appearance templates for environments where the
         # bobber merges with bright water/shore in blob segmentation.
         self.bobber_templates = []
@@ -2338,6 +2343,10 @@ class BobberTracker:
         self.locked = None
         self._landing_last = None
         self._landing_hits = 0
+        self.center_diff_base = None
+        self._center_base_samples = []
+        self._center_gone_streak = 0
+        self._center_diff_last = None
         self.lock_method = ''
         self.stable_spot_info = None
         self.last_diff_debug = None
@@ -3970,6 +3979,49 @@ class BobberTracker:
                 cd_ok = False
         ref_gone = bool(has_water_ref and wd_ok and cd_ok)
         present = color_count >= max(4, self.baseline * 0.32)
+        # Center-disk presence metric: compare current locked center disk
+        # against the pre-cast water reference.  On orange/acid water the raw
+        # color-count "present" flag stays high for water itself, so it is not
+        # usable to confirm disappearance; the center-disk residual drops
+        # sharply when the bobber is actually gone.
+        center_diff = None
+        center_gone = False
+        try:
+            if (self.water_ref is not None and
+                    self.water_ref.shape[:2] == small.shape[:2] and
+                    self.locked is not None):
+                _bx = int(round(self.locked[0])); _by = int(round(self.locked[1]))
+                if 0 <= _bx < small.shape[1] and 0 <= _by < small.shape[0]:
+                    _rr, _cc = 20, 20
+                    _x0 = max(0, _bx - _rr); _x1 = min(small.shape[1], _bx + _rr + 1)
+                    _y0 = max(0, _by - _rr); _y1 = min(small.shape[0], _by + _rr + 1)
+                    _cg = cv2.cvtColor(small[_y0:_y1, _x0:_x1], cv2.COLOR_BGR2GRAY).astype(np.float32)
+                    _rg = cv2.cvtColor(self.water_ref[_y0:_y1, _x0:_x1], cv2.COLOR_BGR2GRAY).astype(np.float32)
+                    if _cg.shape == _rg.shape and _cg.size:
+                        _yy, _xx = np.ogrid[:_cg.shape[0], :_cg.shape[1]]
+                        _dcx = _bx - _x0; _dcy = _by - _y0
+                        _disk = ((_xx - _dcx) ** 2 + (_yy - _dcy) ** 2) <= 11 * 11
+                        if _disk.any():
+                            center_diff = float(np.abs(_cg - _rg)[_disk].mean())
+            if center_diff is not None:
+                self._center_diff_last = center_diff
+                if self.center_diff_base is None:
+                    self._center_base_samples.append(center_diff)
+                    if len(self._center_base_samples) >= 6:
+                        self.center_diff_base = float(np.median(self._center_base_samples))
+                        self._center_base_samples = []
+                else:
+                    _cthr = max(3.5, self.center_diff_base * 0.36)
+                    center_gone = bool(center_diff < _cthr)
+                    self._center_gone_streak = (self._center_gone_streak + 1
+                                                if center_gone else 0)
+                    if not center_gone and not self.triggered:
+                        # slow lighting/water drift adaptation while visible
+                        self.center_diff_base = (0.985 * self.center_diff_base +
+                                                 0.015 * center_diff)
+        except Exception:
+            center_diff = None
+            center_gone = False
         if present:
             self.seen_frames += 1
             self.miss_frames = 0
@@ -4075,7 +4127,8 @@ class BobberTracker:
         # A real bite must visually remove the bobber.  ref_gone alone could
         # become true while the bobber is still visible (flowing acid water
         # changes water_diff/color_diff), which caused false hook presses.
-        visually_gone = bool((not present) or self.miss_frames >= 2 or
+        visually_gone = bool((self._center_gone_streak >= 2) or
+                             (not present) or self.miss_frames >= 2 or
                              (not chroma_reliable and corr_low))
         disappeared_ok = bool(
             visually_gone and
@@ -4111,6 +4164,9 @@ class BobberTracker:
         return {'state': 'locked', 'bite': bite, 'count': color_count,
                 'baseline': self.baseline,
                 'miss_frames': self.miss_frames, 'corr': corr,
+                'center_diff': center_diff,
+                'center_diff_base': self.center_diff_base,
+                'center_gone_streak': int(self._center_gone_streak),
                 'water_diff': water_diff, 'water_corr': water_corr,
                 'color_diff': color_diff, 'prob': prob,
                 'model_hit': model_ok, 'model_cluster': cluster_ok,
