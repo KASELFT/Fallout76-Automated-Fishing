@@ -1008,6 +1008,11 @@ class LivePreview:
         self._stop = threading.Event()
         self._dirty = False
         self._img_lock = threading.Lock()
+        self._mem_dc = None
+        self._mem_bmp = None
+        self._mem_old = None
+        self._mem_w = 0
+        self._mem_h = 0
         try:
             self.user32 = ctypes.WinDLL('user32', use_last_error=True)
             self.gdi32 = ctypes.WinDLL('gdi32', use_last_error=True)
@@ -1057,6 +1062,22 @@ class LivePreview:
                 wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int,
                 ctypes.c_int, wintypes.DWORD]
             self.gdi32.PatBlt.restype = wintypes.BOOL
+            self.gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
+            self.gdi32.CreateCompatibleDC.restype = wintypes.HDC
+            self.gdi32.CreateCompatibleBitmap.argtypes = [
+                wintypes.HDC, ctypes.c_int, ctypes.c_int]
+            self.gdi32.CreateCompatibleBitmap.restype = wintypes.HANDLE
+            self.gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HANDLE]
+            self.gdi32.SelectObject.restype = wintypes.HANDLE
+            self.gdi32.DeleteObject.argtypes = [wintypes.HANDLE]
+            self.gdi32.DeleteObject.restype = wintypes.BOOL
+            self.gdi32.DeleteDC.argtypes = [wintypes.HDC]
+            self.gdi32.DeleteDC.restype = wintypes.BOOL
+            self.gdi32.BitBlt.argtypes = [
+                wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                ctypes.c_int, wintypes.HDC, ctypes.c_int, ctypes.c_int,
+                wintypes.DWORD]
+            self.gdi32.BitBlt.restype = wintypes.BOOL
             self.user32.SetWindowPos.argtypes = [
                 wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
                 ctypes.c_int, ctypes.c_int, wintypes.UINT]
@@ -1075,9 +1096,26 @@ class LivePreview:
             print('实时预览初始化失败:', ex)
             self.enabled = False
 
+    def _release_backbuffer(self):
+        try:
+            if self._mem_dc and self._mem_old:
+                self.gdi32.SelectObject(self._mem_dc, self._mem_old)
+            if self._mem_bmp:
+                self.gdi32.DeleteObject(self._mem_bmp)
+            if self._mem_dc:
+                self.gdi32.DeleteDC(self._mem_dc)
+        except Exception:
+            pass
+        self._mem_dc = None
+        self._mem_bmp = None
+        self._mem_old = None
+        self._mem_w = 0
+        self._mem_h = 0
+
     def _draw(self, hwnd):
         if not hwnd or self._img is None:
             return
+        img = self._img
         try:
             rc = _RECT()
             if not self.user32.GetClientRect(hwnd, ctypes.byref(rc)):
@@ -1087,8 +1125,28 @@ class LivePreview:
             hdc = self.user32.GetDC(hwnd)
             if not hdc:
                 return
-            self.gdi32.PatBlt(hdc, 0, 0, cw, ch, 0x00FF0062)
-            arr = np.ascontiguousarray(self._img)
+            # GDI double buffering: compose the complete frame in an off-screen
+            # memory bitmap and BitBlt it in one operation.  The old code
+            # PatBlt(WHITENESS)'d the window first, which caused occasional
+            # all-white flashes between the white fill and StretchDIBits.
+            if (self._mem_dc is None or self._mem_w != cw or
+                    self._mem_h != ch):
+                self._release_backbuffer()
+                mdc = self.gdi32.CreateCompatibleDC(hdc)
+                bmp = self.gdi32.CreateCompatibleBitmap(hdc, cw, ch)
+                if mdc and bmp:
+                    old = self.gdi32.SelectObject(mdc, bmp)
+                    self._mem_dc = mdc
+                    self._mem_bmp = bmp
+                    self._mem_old = old
+                    self._mem_w = cw
+                    self._mem_h = ch
+                else:
+                    if bmp:
+                        self.gdi32.DeleteObject(bmp)
+                    if mdc:
+                        self.gdi32.DeleteDC(mdc)
+            arr = np.ascontiguousarray(img)
             ah, aw = arr.shape[:2]
             stride = (aw * 3 + 3) & ~3
             if stride == aw * 3:
@@ -1105,10 +1163,16 @@ class LivePreview:
             bmi.bmiHeader.biBitCount = 24
             bmi.bmiHeader.biCompression = 0
             bmi.bmiHeader.biSizeImage = stride * ah
+            target = self._mem_dc if self._mem_dc else hdc
+            if not self._mem_dc:
+                self.gdi32.PatBlt(hdc, 0, 0, cw, ch, 0x00000042)
             self.gdi32.StretchDIBits(
-                hdc, 0, 0, cw, ch, 0, 0, aw, ah,
+                target, 0, 0, cw, ch, 0, 0, aw, ah,
                 ctypes.cast(buf.ctypes.data, ctypes.c_void_p),
                 ctypes.byref(bmi), 0, 0x00CC0020)
+            if self._mem_dc:
+                self.gdi32.BitBlt(hdc, 0, 0, cw, ch, self._mem_dc, 0, 0,
+                                  0x00CC0020)
             self.user32.ReleaseDC(hwnd, hdc)
         except Exception:
             pass
@@ -1262,6 +1326,7 @@ class LivePreview:
             if msg == 0x0014:  # WM_ERASEBKGND
                 return 1
             if msg == 0x0002:  # WM_DESTROY
+                self._release_backbuffer()
                 self._hwnd = None
                 self.enabled = False
                 return 0
@@ -1303,6 +1368,7 @@ class LivePreview:
         except Exception:
             pass
         self._hwnd = None
+        self._release_backbuffer()
 
     def show(self, img, clean_frame=None):
         if not self.enabled or img is None:
