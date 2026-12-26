@@ -1167,9 +1167,9 @@ class BobberTracker:
         """After a view switch invalidates the pre-cast reference, build a
         local water reference estimate by inpainting the locked bobber center.
 
-        Used only so the bite-model view keeps visualizing REF/CURRENT/history
-        after the switch; the tiny model's decision is disabled for a post-cast
-        synthetic reference (colour-disappearance / rule detection still hooks).
+        Used after a view switch so the 35-block bite models and model view
+        keep working with a water baseline in the new view (the bobber is
+        inpainted out of the synthetic reference).
         """
         if self.water_ref is not None or self.locked is None or small is None:
             return
@@ -3881,8 +3881,11 @@ class BobberTracker:
         self.last_model_active = active
         model_enabled = bool(self.bite_model is not None and self.water_ref is not None
                              and self.water_ref.shape[:2] == small.shape[:2])
-        model_decision_enabled = bool(
-            model_enabled and not getattr(self, 'water_ref_postcast', False))
+        # A synthetic post-cast reference (after V view switch) is inpainted
+        # with the locked bobber removed, so the 35-block model still has a
+        # valid water baseline and must be allowed to trigger.  The generic
+        # disappeared_ok + >=2 frames + >=0.12s hold gates still run.
+        model_decision_enabled = bool(model_enabled)
         # A real bite must remove the bobber, not merely make the tiny model
         # nervous: require >=2 missing frames + water-reference agreement so
         # E is not pressed before the fish actually pulls the bobber under.

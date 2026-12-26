@@ -19,6 +19,7 @@
 
 ## Update summary
 
+- **Bite detection now triggers correctly in all views (reverse / facing / after V switch)**: model decisions are no longer disabled for the synthetic post-cast reference.
 - **Bite model is now a 7×5 = 35-block dense full-ROI ensemble**: the entire landing selection box of the current view is tiled with 64×64 blocks (an extra row/column between every prior pair, edge blocks flush with the box boundary), each with an independent model instance (reference, 5-frame history, floating baseline, probability); any block with a sustained bite triggers the hook.
 - **Circular model view restored**, and the LIVE preview adds `MODEL BLOCKS 7x5`: all 35 regions are shown as circular center-disk model views with probability and offset (yellow = active/triggered block).
 - **Vanilla A/D wedge improvements**: radial color/brightness anomaly wedge detection resistant to bright-water reflections; virtual wedge reference calibration; outward-running/progress-drop drift detection with radial re-detection first and sweep fallback; fast-fish angular-velocity feed-forward, adaptive tighter tolerance and early braking.
