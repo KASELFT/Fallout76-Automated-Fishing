@@ -4,17 +4,14 @@
 
 > 🖥️ **全屏支持（Fullscreen Supported）**：支持 **窗口 / 无边框全屏 / 独占全屏** 模式，覆盖 1280×720、1600×900、1920×1080、2560×1440、3200×1800、3840×2160 等常见分辨率。全屏下自动使用高速抓屏，遇到黑帧自动切换 `PrintWindow`，并在启动菜单提供“自动 / 独占全屏兼容 / 仅桌面抓屏”三种模式。
 
-> 📦 **免安装便携版（Portable / No install）**：请到 [GitHub Releases](https://github.com/KASELFT/Fallout76-Automated-Fishing/releases/latest) 下载 `Automated-Fishing-portable-win64.zip`（仓库内也保存在 `dist/Automated-Fishing-portable-win64.zip`）。已内置 Python 运行环境、NumPy、OpenCV、pywin32、咬钩模型、识别模板和 OCR 脚本。其他用户只需解压后双击 `run.bat`，**不需要安装 Python，也不需要执行 pip install，也不需要 exe**；只需要《辐射76》游戏本体，**不再要求安装 BetterFishing 模组**（该模组为可选）。便携版 `run.bat` 会自动把内置 `python.exe` 的完整性级别设为 Medium，避免解压到 Downloads 等低完整性目录后 Windows UIPI 静默拦截按键输入。
+> 📦 **免安装便携版（Portable / No install）**：请到 [GitHub Releases](https://github.com/KASELFT/Fallout76-Automated-Fishing/releases/latest) 下载 `Automated-Fishing-portable-win64.zip`（仓库内也保存在 `dist/Automated-Fishing-portable-win64.zip`）。已内置 Python 运行环境、NumPy、OpenCV、pywin32、咬钩模型、识别模板和 OCR 脚本。其他用户只需解压后双击 `run.bat`，**不需要安装 Python，也不需要执行 pip install，也不需要 exe**；只需要《辐射76》游戏本体，不需要安装任何模组。便携版 `run.bat` 会自动把内置 `python.exe` 的完整性级别设为 Medium，避免解压到 Downloads 等低完整性目录后 Windows UIPI 静默拦截按键输入。
 
-> 🧩 **两种小游戏模式（自动识别）**：
-> - 安装了 **BetterFishing** 模组：使用改进轮盘的**指针球跟球**模式；
-> - 未安装 BetterFishing（原版）：自动切换为**原版 A/D 扇形模式**，按 A/D 旋转红色扇形区域，及时按最短方向跟上鱼。
-> BetterFishing 现在是可选的；只有指针球模式需要它，原版模式不需要。
+> 🧩 **原版 A/D 扇形小游戏（无需任何模组）**：自动识别圆盘上的扇形与鱼图标，按 A/D 旋转扇形覆盖鱼，使用最短角度方向并及时松键。不需要安装任何模组。
 
 > 🌊 **钓点与浮漂选择（重要，先看这里）**：
 > - **尽量选择水面干净、开阔、没有漂浮物 / 水草 / 浮木 / 岩石倒影的钓点**；水面漂浮物、强烈反光或复杂倒影会干扰浮漂锁定和小游戏识别。
 > - **鱼漂 / 鱼饵请使用与钓点水面和背景颜色完全不同的颜色**（例如亮橙色水面用白色、蓝色或荧光色；暗色水面用亮黄、红白等）；不要使用与水面颜色接近的浮漂/鱼饵。
-> - 程序每次抛竿前都会自动重新学习当前浮漂/鱼饵外观；更换浮漂/鱼饵后不需要改配置，原版与 BetterFishing 模式均适用。
+> - 程序每次抛竿前都会自动重新学习当前浮漂/鱼饵外观；更换浮漂/鱼饵后不需要改配置。
 
 > ⚠️ **免责声明**：本项目是外部屏幕视觉 + 键鼠模拟工具，不读写游戏内存、不注入 DLL。
 > 在《辐射76》中使用自动化脚本可能违反 Bethesda 服务条款，存在账号处罚风险，请自行判断与承担。
@@ -26,27 +23,26 @@
 - V 键后台接收：每次开始钓鱼、每次按 V 触发一次位置/玩家框/落水区/挂饵位置检测；未按 V 时保持稳定视角。
 - 成功钓鱼位置记忆：同一视角、同一钓鱼界面内，顺利进入抓鱼小游戏后记住落点；后续作为辅助加分，但不会覆盖当前更明确的真实浮漂峰值；TAB 离开、按 V 换视角、15 秒无钓鱼或抛竿失败回到等待界面时清除。
 - 黑白识别：底部提示文字、鱼饵名称、钓获鱼名 OCR 使用黑白 Otsu 掩码；钓鱼前后落点加入黑白差分特征。
-- 原版小游戏增强：红色扇区抗水面反光误判、鱼向中心移动时校准虚拟扇区基准、A/D 固定方向控制、短暂遮挡保持按键；BetterFishing 模式保持指针球控制。
+- 原版小游戏增强：红色扇区抗水面反光误判、鱼向中心移动时校准虚拟扇区基准、A/D 固定方向控制、短暂遮挡保持按键。
 - 小游戏防卡死：整帧轮盘复核与连续失败退出机制，避免亮水面红水纹导致状态卡在 MINIGAME。
 
 ---
 
 ## 简介
 
-面向 PC 版《辐射76》的钓鱼自动化助手，**以原版（无模组）模式为主**，同时兼容可选的 **BetterFishing（Nexus #3231）** 模组。
+面向 PC 版《辐射76》的原版（无模组）钓鱼自动化助手。
 
 程序通过抓取游戏窗口画面识别钓鱼 UI 状态，再模拟键鼠完成：
 
 - 自动抛竿（出现 `E) 抛竿` 时）
 - 浮漂下沉检测与自动提竿（`E) 开始卷线` 阶段）
 - **原版小游戏**：识别红色扇形和鱼图标，按最短方向控制 A/D 旋转红色扇形覆盖鱼
-- **BetterFishing 可选模式**：检测到改进轮盘的指针球时，自动改用鼠标跟球控制
 - 结算后按 E 继续，自动进入下一轮
 
 **启动即运行**：打开脚本后自动监听，不需要按启动快捷键；未检测到钓鱼提示时完全待机（IDLE），
 不会移动鼠标或发送按键。
 
-> 原版模式不需要安装 BetterFishing；只有想使用“指针球跟球”模式时才需要安装 BetterFishing。BetterFishing 的详细说明和安装步骤见下方专门章节。
+> 本工具仅支持原版（无模组）A/D 扇形小游戏，不需要安装任何模组。
 
 ---
 
@@ -120,14 +116,14 @@
 ## 功能特性
 
 - **实时预览小窗口**：运行时默认显示置顶、非激活（不抢游戏焦点）小窗，独立 GUI 线程刷新，不会因为识别/抓屏卡住而“未响应”：
-  - **LIVE 视图**（默认）：左侧游戏画面 + 识别叠加（状态、提示分数、鱼饵、固定 ROI、**橙色实时框选玩家人物位置**、浮漂锁定位置、圆盘/鱼/指针球、原版红色扇形方向）；玩家框标签为 `player normal/reverse/facing`（检测到人物剪影时）或 `player(est) normal/reverse/facing`（暗光下暂时未分割到剪影时用先验位置框）；右侧咬钩模型实际看到的灰度中心圆盘、5 帧历史、模型残差及 `PROB / TX / HOLD / WD / CD / corr / PATCH / VOTE / LOCK METHOD`；
+  - **LIVE 视图**（默认）：左侧游戏画面 + 识别叠加（状态、提示分数、鱼饵、固定 ROI、**橙色实时框选玩家人物位置**、浮漂锁定位置、圆盘/鱼、扇形方向）；玩家框标签为 `player normal/reverse/facing`（检测到人物剪影时）或 `player(est) normal/reverse/facing`（暗光下暂时未分割到剪影时用先验位置框）；右侧咬钩模型实际看到的灰度中心圆盘、5 帧历史、模型残差及 `PROB / TX / HOLD / WD / CD / corr / PATCH / VOTE / LOCK METHOD`；
   - **SNAPSHOT 视图**：点击窗口右上角 `SNAPSHOT` 按钮切换，实时显示与 `fishing_snapshot.png` 完全一致的完整内容（鱼饵/游戏画面、六路落水对照、前后图像块高分对照、模型视野），约 3fps 持续刷新；同时 `fishing_snapshot.png` 文件也会实时更新；点击左上角 `LIVE` 切回；
   - SNAPSHOT 窗口自动调整大小（窗口模式在游戏外侧；全屏时放在右上角并自动从抓屏中屏蔽自身区域）；
   - 可用 `--preview-mode snapshot` 直接以快照视图启动，`--no-preview` 关闭预览窗口。
 - **状态门控**：根据底部提示文字判断阶段，只在真正处于钓鱼 UI 时接管
   - `E) 抛竿` → WAITING：自动抛竿
   - `E) 开始卷线` → BOBBERING：盯浮漂，等待咬钩
-  - 声呐圆盘出现 → MINIGAME：控制鼠标跟球
+  - 声呐圆盘出现 → MINIGAME：按 A/D 旋转扇形覆盖鱼
   - 无提示 → IDLE：完全不碰键鼠
 - **抛竿前学习鱼饵外观**：每次出现 `E) 抛竿` 时识别挂在鱼竿上的鱼饵（亮色彩色 / 暗色剪影两种极性），
   按挂饵位置判断视角；正常视角使用固定落水带，亮水环境可用浮漂外观模板兜底。
@@ -183,14 +179,7 @@
   - 鱼饵视频（暗水/金黄色亮水真/假咬钩）已用于训练并重复增强 5 倍，训练 300 轮。
 - 按 E 提竿后若未进入小游戏会自动补按一次 E（并留出游戏切换延迟避免重复按键）。
 - **奖励界面识别与钓获记录**：不新增提示模板，直接检测左上角黑色鱼名标签条（如 `★★★ 石斑蝾螈`），只截取完整文字区域（长名字不会被截短），钓上鱼后立即按 E 继续，不再等待圆盘慢慢收起或旧超时逻辑；同时后台调用 Windows 内置 OCR 多尺度多遍识别，并与内置的 52 个官方鱼类/蝾螈名称核对：能匹配就修正为标准名（如 `吸沼鱼→潜沼鱼`、`银汉鱼→镊颌银汉鱼`），匹配不上则保留 OCR 识别到的名字；遇到游戏字体缺字方块（如 `黄□鱼`）会根据槽位和官方名称恢复为 `黄鮰鱼`。结果以“时间 + 鱼名”追加记录到项目根目录 `caught_fish.txt`（UTF-8，制表符分隔；文件已加入 `.gitignore`）。按一次未生效时 0.7 秒后最多补按一次。
-- **原版小游戏 A/D 扇形控制**：自动识别红色扇形区域（无 BetterFishing 时），计算鱼相对扇形的角度误差并按最短方向旋转，按住 A/D 并用角速度预测提前松键，覆盖鱼即可；启动/结束/失去前台/退出都会释放按键。
-- **小游戏闭环高速跟球（BetterFishing）**：
-  - 识别圆盘、红色轮廓鱼图标、指针球；鱼靠近圆心时用红色轮廓 + 金色鱼身校验；
-  - 小游戏阶段只抓取轮盘局部区域（4K/高分辨率再降采样检测），近邻搜索失败时自动全轮盘找回指针球；
-  - 首次小推力软启动，自动校准“鼠标像素 → 球像素”灵敏度；
-  - 时间缩放 PD 控制 + 目标速度前馈 + 相对速度阻尼，鱼持续绕圈时球能主动跟随并纠偏，不产生累积滞后；
-  - 目标半径跟随鱼的实际半径并保持球在鱼外侧约 `0.05R`（鱼已经非常靠外圈时约 `0.035R`，目标最高约 `0.985R`），符合“球要稍微靠外圈”的要求；不再把外圈鱼强行拉回中间；球明显超出目标半径或越过外圈时才恢复；
-  - 鼠标位移由高频率线程平滑分步释放；鱼进度 ≥0.95 时持续检查圆盘，成功后只按一次 E 继续。
+- **原版小游戏 A/D 扇形控制**：自动识别圆盘上的扇形与鱼，计算鱼相对扇形的角度误差，按最短方向按住/松开 A/D；启动/结束/失去前台/退出都会释放按键；扇形识别采用抗亮水面反光的径向颜色/亮度异常检测。
 - **自动调试轨迹**：默认记录每帧小游戏坐标、目标/误差/控制量/鼠标输出到 `local_artifacts/trace/<时间戳>/trace.jsonl`，并保存对应轮盘截图 `frames/*.jpg`；只保留最近 3 个会话，可用 `--no-trace` 关闭。
 - **钓获日志**：每次成功钓到鱼，将系统时间与 OCR 识别出的鱼名写入根目录 `caught_fish.txt`，例如：
   ```text
@@ -218,12 +207,10 @@
 | `WAITING` | 底部 `E) 抛竿`、鱼饵切换、离开 | 学习挂饵外观，按 E 抛竿 |
 | `THROWINGLINE` | 抛竿动画，提示变暗 | 等待 |
 | `BOBBERING` | 线已入水，显示 `E) 开始卷线`（**不是咬钩信号**） | 跟踪浮漂；浮漂下沉才按 E |
-| `MINIGAME` | 出现声呐圆盘、鱼图标、指针球 | 闭环控制鼠标让球对准鱼线 |
+| `MINIGAME` | 出现声呐圆盘、鱼图标、扇形 | 按 A/D 旋转扇形覆盖鱼 |
 | `REWARD/FAILURE` | 圆盘消失，按 `E) 继续` | 按 E 继续，回到抛竿循环 |
 
 - `E) 开始卷线` 从抛竿动画结束一直显示到鱼跑掉，不能当作咬钩；
-- BetterFishing 下鼠标控制表现为圆盘中心的“球”（`Dot_mc`），球的位置由相对鼠标移动驱动；
-- 游戏会把系统鼠标限制在客户端中央区域，所以控制使用**相对鼠标增量**而不是绝对定位。
 
 更多分析细节见 [docs/game-analysis.md](docs/game-analysis.md)。
 
@@ -234,7 +221,7 @@
 - Windows 10 / 11
 - Python 3.10+（开发环境 Python 3.11）
 - PC 版《辐射76》（当前界面语言：**简体中文**；其他语言需替换底部提示模板）
-- 原版游戏即可运行；**BetterFishing 模组（Nexus #3231）为可选**（安装后使用指针球模式，未安装自动走原版 A/D 扇形模式）
+- 原版游戏即可运行；不需要安装任何模组
 - 游戏建议使用 16:9 窗口/无边框窗口，并保持在前台；支持窗口/无边框全屏/全屏，常见 16:9 分辨率（1280×720、1600×900、1920×1080、2560×1440、3200×1800、3840×2160）以及 1920×1200 已验证；21:9 超宽屏尚未做专用落点校准
 - 支持**全屏**：无边框全屏直接桌面抓屏；独占全屏/黑帧时自动回退到 `PrintWindow` 窗口内容抓取
   （也可用 `--capture-mode printwindow` 强制，或 `--capture-mode screen` 强制桌面抓屏）
@@ -246,103 +233,6 @@ python -m pip install -r requirements.txt
 ```
 
 依赖：`numpy`、`opencv-python-headless`、`pywin32`。
-
----
-
-## 可选模组：BetterFishing（指针球模式，详细说明）
-
-本项目**不包含、不分发** BetterFishing 模组的文件，需要用户自行从 Nexus Mods 下载安装。
-
-### BetterFishing 模式下程序看到什么
-
-![BetterFishing 指针球检测](docs/media/mod_pointer_dial.png)
-
-安装 BetterFishing 后，轮盘上出现从圆心拉出的鼠标指针“球”（`Dot_mc`）和红色轮廓鱼图标。程序会自动识别为模组模式并改走鼠标跟球：
-
-- 识别圆盘中心/半径、红色轮廓鱼、指针球；鱼靠近圆心时使用红色轮廓 + 金色鱼身校验；
-- 首次小推力软启动，自动估计并在线校准“鼠标像素 → 球像素”的灵敏度；
-- 时间缩放 PD + 目标速度前馈 + 相对速度阻尼；球贴外圈或角度落后过大时进入恢复；
-- 目标半径跟随鱼的实际半径，并保持球位于鱼外侧约 `0.05R`（鱼非常靠外时约 `0.035R`，上限约 `0.985R`），符合“球要稍微靠外圈”的要求；
-- 保留球短暂丢失时的有限预测（最多约 15 帧）和全轮盘重新捕获，避免旧位置指令把球越推越偏；
-- 也可强制模式：`--game-mode mod`（指针球）或 `--game-mode vanilla`（原版 A/D）；默认 `--game-mode auto` 自动识别。
-
-### 功能与安装
-
-| 项目 | 内容 |
-|---|---|
-| 名称 | **BetterFishing - Relax and Catch More Fish** |
-| 来源 | Nexus Mods #3231（作者 owlyyy）<br>https://www.nexusmods.com/fallout76/mods/3231 |
-| 类型 | 《辐射76》`.ba2` 资源包模组（通常只需复制到 `Data` 并写入 `Fallout76Custom.ini`，不需要脚本扩展器） |
-| 作用 | 让钓鱼小游戏更轻松：鱼的动作更慢、更可预测，减少突然乱动；其改进后的钓鱼轮盘提供从圆心拉出的指针“球”（`Dot_mc`）机制 |
-| 为什么本脚本支持它 | 安装后小游戏自动使用指针球跟球模式；未安装时自动切换原版 A/D 扇形模式（见下方“原版无模组支持”） |
-
-> 模组的功能细节、版本更新和授权以 Nexus Mods 页面为准；版权归原作者 owlyyy 所有，请遵守其页面授权说明与 Bethesda 服务条款。
->
-> **原版无模组支持**：未安装 BetterFishing 时，程序会自动检测原版轮盘上的红色扇形区域，通过按住/松开 A、D 键让红色扇形朝鱼的方向旋转，始终选择最短角度方向，并在接近目标时提前松键避免过冲。也可以强制指定模式：`python autofish.py --game-mode vanilla`（原版 A/D）或 `--game-mode mod`（BetterFishing 指针球）；默认 `auto` 自动识别。若 A/D 方向相反，可加 `--vanilla-invert`，运行中也会自动纠正方向。原版测试时请手动移走或禁用 BetterFishing 模组。
-
-### 手动安装步骤（推荐）
-
-安装前请先**完全退出游戏**。
-
-1. **下载模组**
-   - 打开 [BetterFishing - Relax and Catch More Fish (Nexus #3231)](https://www.nexusmods.com/fallout76/mods/3231?tab=files)；
-   - 选择当前主文件手动下载（Download manually）；
-   - 用 7-Zip / WinRAR 解压下载的压缩包。
-
-2. **找到 `.ba2` 文件并复制到游戏 Data 目录**
-   - 压缩包内通常有 `ba2 version` 之类的目录，里面是 `BetterFishing.ba2`（如果当前版本有多个 `.ba2`，以压缩包里的说明为准）；
-   - 把 `.ba2` 文件复制到游戏安装目录下的 `Data` 文件夹。Steam 版默认类似：
-     ```text
-     ...\steamapps\common\Fallout76\Data\
-     ```
-     如果 Steam 库安装在自定义位置，把 `<SteamLibrary>` 替换成你的实际 Steam 库路径：
-     ```text
-     <SteamLibrary>\steamapps\common\Fallout76\Data\
-     ```
-     注意：不是 `Documents\My Games\Fallout 76`；那里放的是配置文件。
-   - 复制完成后应能看到：
-     ```text
-     <游戏安装目录>\Data\BetterFishing.ba2
-     ```
-
-3. **在 `Fallout76Custom.ini` 中注册 BA2**
-   - 配置文件路径：
-     ```text
-     %USERPROFILE%\Documents\My Games\Fallout 76\Fallout76Custom.ini
-     ```
-     （通常是 `C:\Users\<用户名>\Documents\My Games\Fallout 76\Fallout76Custom.ini`）
-   - **如果该文件不存在**：新建一个文本文件，改名为 `Fallout76Custom.ini`（确保不是 `.txt`），内容写入：
-     ```ini
-     [Archive]
-     sResourceArchive2List = BetterFishing.ba2
-     ```
-   - **如果该文件已存在**：
-     - 已有 `sResourceArchive2List = ...` 这一行时，不要新建重复行或重复 `[Archive]`，直接在原行末尾追加：
-       ```ini
-       sResourceArchive2List = 原有模组.ba2, BetterFishing.ba2
-       ```
-     - 如果文件里没有 `[Archive]` 段，则在文件末尾追加：
-       ```ini
-       [Archive]
-       sResourceArchive2List = BetterFishing.ba2
-       ```
-   - 多个 `.ba2` 模组时用英文逗号分隔；加载顺序通常按列表从左到右。如果当前 BetterFishing 版本包含多个 `.ba2`，把文件名全部写进这一行。
-   - 注意是 `sResourceArchive2List`，不是旧版《辐射4》常见的 `sResourceArchiveList2`（写错常见表现为模组不生效）。
-   - 保存为 ANSI 或 UTF-8 均可，建议先备份原 `Fallout76Custom.ini`。
-
-4. **验证是否安装成功**
-   - 启动游戏，靠近水面进入钓鱼状态；
-   - 进入小游戏时观察轮盘是否为 BetterFishing 的改进轮盘（可从圆心拉出指针球）；
-   - 确认游戏正常启动、没有出现资源加载错误；
-   - 然后运行本项目的 `run.bat`（源码版或免安装 bat 便携版均可）。
-
-5. **卸载方法**
-   - 退出游戏；
-   - 删除 `<游戏安装目录>\Data\BetterFishing.ba2`；
-   - 从 `Fallout76Custom.ini` 的 `sResourceArchive2List` 中删除 `BetterFishing.ba2`（如果之前有备份，直接恢复备份）；
-   - 重新启动游戏。
-
-> 说明：Fallout 76 的 Microsoft Store / Xbox 版游戏目录可能受 WindowsApps 权限保护，手动放入 `Data` 和编辑配置可能受限；Steam 或其他可写安装目录版本最容易安装。使用 Vortex 等模组管理器也可以，但请确认管理器最终把 `BetterFishing.ba2` 写入 `Data` 并在 `Fallout76Custom.ini` 中生成了 `sResourceArchive2List`。
 
 ---
 
@@ -376,7 +266,7 @@ python -m pip install -r requirements.txt
    - 出现 `E) 抛竿` → 自动学习鱼饵并抛竿
    - 鱼饵不足 → 单鱼饵模式停止；组合模式按顺序切换到下一种未用完鱼饵
    - 出现 `E) 开始卷线` → 等浮漂真正被拖入水下后按 E
-   - 进入小游戏 → 自动控制鼠标跟球
+   - 进入小游戏 → 自动按 A/D 控制扇形覆盖鱼
 5. 退出：`Win+F9`，或关闭控制台窗口。
 
 ### 热键
@@ -401,10 +291,6 @@ python -m pip install -r requirements.txt
 | `--capture-mode` | `auto` | 抓屏方式：`auto` 自动（桌面 BitBlt，黑帧回退 PrintWindow）；`screen` 只用桌面抓屏；`printwindow` 只用窗口内容抓取（全屏备用） |
 | `--bait-mode` | `standard` | `standard`：鱼饵不足停止自动钓鱼；`auto`：自动切换鱼饵继续钓 |
 | `--bait-order` | `all` | `auto` 模式选择：单种如 `common`=只用普通（当前不对会自动切换，用完停止）；组合如 `common,improved`（当前不在组合内自动切换，用完后按顺序切换）；`all`=全部尝试（支持中文名） |
-| `--pointer-gain` | `0.55` | 小游戏跟球增益比例（0.55 = 1 倍基准，内部按实际循环频率缩放） |
-| `--pointer-max-step` | `100` | 兼容保留参数；当前速度上限按轮盘半径与循环耗时计算 |
-| `--aim-radius` | `0.68` | 小游戏目标半径上限比例（下限 `0.30R`，实际跟随鱼半径） |
-| `--lead` | `0.03` | 鱼角度预测提前量（秒） |
 | `--record-video PATH` | 关 | 录制完整游戏画面 + 分析指数 mp4 |
 | `--record-model-view PATH` | 关 | 只录制模型视野 mp4 |
 | `--record-log PATH` | 关 | 逐帧输出全部检测指数 CSV |
@@ -462,7 +348,7 @@ SELF-TEST PASS
 ```text
 Fallout76AutoFish/
 ├─ autofish.py              # 主程序：状态机、热键、输入控制、自检
-├─ f76_vision.py            # 视觉识别：提示条、鱼饵名称/不足提示、圆盘、鱼、指针球、浮漂跟踪
+├─ f76_vision.py            # 视觉识别：提示条、鱼饵名称/不足提示、圆盘、鱼、扇形、浮漂跟踪
 ├─ f76win.py                # Win32 捕获（窗口/全屏 BitBlt + 黑帧 PrintWindow 回退）与 SendInput 键鼠
 ├─ f76_io.py                # Unicode 安全图片/录像读写（支持中文路径）
 ├─ templates/               # UI 模板：抛竿/卷线提示、三种鱼饵名称、鱼饵不足提示
@@ -476,7 +362,7 @@ Fallout76AutoFish/
 │  └─ extract_ba2.py        # 从游戏 BA2 提取 SWF 的研究工具
 ├─ README.md                # 中文说明（本文件）
 ├─ README.en.md             # English README
-├─ THIRD_PARTY_NOTICES.md   # 第三方依赖/版权说明（BetterFishing、Fallout 76）
+├─ THIRD_PARTY_NOTICES.md   # 第三方依赖/版权说明
 ├─ requirements.txt
 ├─ run.bat                  # Windows 启动脚本
 └─ LICENSE                  # MIT（仅覆盖本项目原创代码）
@@ -504,9 +390,8 @@ Fallout76AutoFish/
 - **中文文件夹路径**：
   - 模板、截图、快照、录像、OCR 全部使用 Unicode 安全读写，可将项目或便携版放在中文路径；
   - 便携版 `run.bat` 会设置 `PYTHONUTF8=1`。
-- **小游戏跟球**：
-  - 跟球偏差/过冲：先看自动生成的 `local_artifacts/trace/<时间戳>/`（JSONL 坐标与控制量 + 对应轮盘截图）；
-  - 如修改灵敏度比例，用 `--pointer-gain`（默认 0.55 对应 1×），不建议过大以免高速下抖动。
+- **小游戏扇形**：
+  - 扇形角度/控制问题：先看自动生成的 `local_artifacts/trace/<时间戳>/`（JSONL 坐标与控制量 + 对应轮盘截图）。
 - **非简体中文界面**：
   - 需要替换 `templates/prompt_cast.png` 与 `templates/prompt_reel.png`
   - 可先用 `--debug` / `--analyze` 截图确认匹配分数。
@@ -519,12 +404,10 @@ Fallout76AutoFish/
 - 钓鱼界面需在前台；切到浏览器会自动暂停发送键鼠。
 - 全屏模式：无边框全屏/大多数全屏优化由桌面抓屏直接支持；独占全屏若桌面抓屏返回黑帧，会自动尝试 `PrintWindow`。若两种方式都抓不到（极少数独占全屏/反作弊限制），请改用“无边框全屏”；全屏下若 HUD 字号比例不同，可用 `--ui-scale 0.9~1.1` 微调提示识别。
 - 极端光照/强反光/浮漂被遮挡时识别率可能下降；可用 `--debug` 查看 `debug_out/minigame_last.png`、`lure_appearance.png` 等。
-- 远程桌面/串流可能改变鼠标增量比例，需要调整 `--pointer-gain`。
 
 ---
 
 ## 许可
 
 - **本项目的原创代码**：MIT License，详见 [LICENSE](LICENSE)。
-- **BetterFishing 模组**：仅作为运行前置依赖引用，不随本项目分发；其版权/许可归原作者 owlyyy 所有，请遵守 Nexus Mods 页面上的授权说明。
 - 第三方说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

@@ -12,18 +12,11 @@
 工作流程（完全对应 interface/fishingmenu.swf 的状态机）：
   WAITING   -> 底部按钮提示 "E) 抛竿"       -> 按 E 抛竿
   BOBBERING -> 底部按钮提示 "E) 开始卷线"   -> 检测到鱼咬钩，按 E 提竿
-  MINIGAME  -> 屏幕右侧出现声呐圆盘         -> 视觉定位鱼图标，60Hz 相对移动鼠标
-                                              沿圆心→鱼方向，让游戏生成的"球"
-                                              贴在鱼线上并紧跟鱼的角度
+  MINIGAME  -> 屏幕右侧出现声呐圆盘         -> 识别鱼与 A/D 扇形，按 A/D 旋转扇形覆盖鱼
   REWARD/失败 -> 圆盘消失                   -> 按 E 继续，回到 WAITING 循环
 
 注意：本工具只读取屏幕像素并按物理键鼠事件，不修改游戏内存/不注入进程。
 在《辐射76》中使用自动化脚本可能违反 Bethesda 服务条款，风险自负。
-
-模组依赖说明：
-  默认支持原版（无模组）钓鱼的 A/D 红色扇形小游戏控制，不需要安装模组。
-  BetterFishing 模组（Nexus #3231，作者 owlyyy）为可选：安装后会自动识别
-  其轮盘/指针球（Dot_mc）机制并切换为跟球模式。
 """
 from __future__ import annotations
 
@@ -185,7 +178,7 @@ class AsyncCapture(threading.Thread):
 class MouseDriver(threading.Thread):
     """Sends small relative mouse moves at ~60 Hz along the latest fish angle.
 
-    With BetterFishing the minigame pointer/ball (Dot_mc) is driven by mouse
+    The optional legacy mouse-pointer helper (unused by vanilla wedge mode)
     movement relative to the dial centre; it sits at the centre by default and
     has to be kept on the centre->fish line.  A dedicated thread gives smooth,
     continuous movement even while the vision loop is busy capturing frames.
@@ -272,7 +265,7 @@ class MouseDriver(threading.Thread):
             else:
                 acc = 0.0
                 # Spread queued relative movement over ~12 ms at ~700 Hz so
-                # the in-game pointer ball glides very smoothly.
+                # optional helper smoothing.
                 if abs(px) > 0.4 or abs(py) > 0.4:
                     frac = min(1.0, dt / 0.007)
                     sx = px * frac; sy = py * frac
@@ -452,9 +445,6 @@ def _draw_record_overlay(frame, state, prompts, dial, fish, ball, binfo,
             cv2.circle(small, (fx, fy), 10, (255, 0, 255), 2)
             cv2.putText(small, 'fish %.0f p=%.2f' % (fish['angle_deg'], fish['progress']),
                         (fx + 12, fy - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 0, 255), 2)
-        if ball:
-            bx, by = int(round(ball['x'] * sx)), int(round(ball['y'] * sy))
-            cv2.circle(small, (bx, by), 9, (255, 255, 0), 2)
     p = prompts or {}
     lines = []
     lines.append('STATE: %-9s  frame=%d  t=%.2f' % (state, frame_no, now))
@@ -478,10 +468,6 @@ def _draw_record_overlay(frame, state, prompts, dial, fish, ball, binfo,
         lines.append('DIAL center=(%.0f,%.0f) r=%.0f' % (dial['cx'], dial['cy'], dial['r']))
     if fish:
         lines.append('FISH ang=%.1f p=%.2f' % (fish['angle_deg'], fish['progress']))
-    if ball:
-        lines.append('BALL ang=%.1f r=%.2f' % (
-            ball['angle_deg'],
-            ball['radius'] / max(1.0, dial['r']) if dial else 0.0))
     ph = 26 * len(lines) + 16
     overlay = small.copy()
     cv2.rectangle(overlay, (12, 12), (650, 12 + ph), (0, 0, 0), -1)
@@ -800,10 +786,7 @@ def _draw_live_preview(frame, state, prompts, dial, fish, ball, binfo,
                     fish.get('angle_deg', 0.0), fish.get('progress', 0.0)),
                     (fp[0] + 10, fp[1] - 6), cv2.FONT_HERSHEY_SIMPLEX,
                     0.40, (255, 0, 255), 1, cv2.LINE_AA)
-            if ball is not None:
-                bp = mp(ball['x'], ball['y'])
-                cv2.circle(canvas, bp, 7, (255, 255, 0), 2)
-            if vanilla_sector is not None and play_mode == 'vanilla':
+            if vanilla_sector is not None:
                 ang = math.radians(vanilla_sector.get('center_deg', 0.0))
                 ep = (int(round(c[0] + r * math.cos(ang))),
                       int(round(c[1] + r * math.sin(ang))))
@@ -822,7 +805,7 @@ def _draw_live_preview(frame, state, prompts, dial, fish, ball, binfo,
     pscore = ssp.get('patch', cl.get('patch', 0.0))
     lines = [
         'STATE: %s   frame=%d   mode=%s   VIEW=%s' % (
-            state, frame_no, play_mode or 'auto', view_show or '?'),
+            state, frame_no, 'vanilla', view_show or '?'),
         'PROMPT cast=%.2f reel=%.2f   BAIT: %s' % (
             pr.get('cast_score', 0.0), pr.get('reel_score', 0.0),
             bait_name or '-'),
@@ -836,11 +819,12 @@ def _draw_live_preview(frame, state, prompts, dial, fish, ball, binfo,
         else:
             lines.append('BOB: searching hits=%s' % binfo.get('hits', 0))
     if dial is not None:
-        lines.append('DIAL r=%.0f  FISH %s  BALL %s' % (
+        lines.append('DIAL r=%.0f  FISH %s  WEDGE %s' % (
             dial.get('r', 0.0),
             ('%.1f°/%.2f' % (fish.get('angle_deg', 0.0),
                              fish.get('progress', 0.0))) if fish else '-',
-            ('%.1f°' % ball.get('angle_deg', 0.0)) if ball else '-'))
+            ('%.1f°' % vanilla_sector.get('center_deg', 0.0))
+            if vanilla_sector else '-'))
     overlay_h = 14 + 17 * len(lines)
     overlay = canvas.copy()
     cv2.rectangle(overlay, (lx + 4, ly + 4),
@@ -1800,12 +1784,6 @@ def annotate(frame, res, extra_text=''):
         cv2.circle(img, (cx, cy), int(r * 0.25), (0, 200, 0), 1)
         cv2.circle(img, (cx, cy), int(r * 0.84), (0, 200, 0), 1)
         cv2.drawMarker(img, (cx, cy), (0, 255, 0), cv2.MARKER_CROSS, 20, 2)
-        ball = res.get('ball')
-        if ball:
-            bx, by = int(ball['x']), int(ball['y'])
-            cv2.circle(img, (bx, by), 12, (255, 255, 0), 2)
-            cv2.putText(img, 'ball %.0fdeg r=%.2f' % (ball['angle_deg'], ball['radius'] / max(1.0, dial['r'])),
-                        (bx + 15, by - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 0), 2, cv2.LINE_AA)
         if fish:
             fx, fy = int(fish['x']), int(fish['y'])
             cv2.circle(img, (fx, fy), 10, (255, 0, 255), 2)
@@ -1860,20 +1838,6 @@ def main():
                     help='逐帧记录所有检测指数的 CSV 文件路径（可与录像同时使用）')
     ap.add_argument('--snapshot-dir', default=os.path.join(BASE_DIR, 'snapshots'),
                     help='每次钓鱼覆盖输出 fishing_snapshot.png 的目录（默认 snapshots）')
-    ap.add_argument('--mouse-speed', type=float, default=1500.0,
-                    help='小游戏内相对鼠标移动速度（像素/秒，沿圆心→鱼方向持续移动）。'
-                         '速度越快球/收线转盘追得越急；默认 1500，可加到 2500~4000')
-    ap.add_argument('--lead', type=float, default=0.03,
-                    help='提前量(秒)：按鱼的角速度预测前方角度，默认 0.03')
-    ap.add_argument('--pointer-gain', type=float, default=0.55,
-                    help='闭合跟球增益；默认 0.55（小步平滑，避免光标大幅跳动/过冲）')
-    ap.add_argument('--pointer-max-step', type=float, default=100.0,
-                    help='单帧相对鼠标最大增量（像素），默认 100（保持精度）')
-    ap.add_argument('--aim-radius', type=float, default=0.68,
-                    help='备用目标半径比例（仅恢复/无鱼时参考；正常跟随时球位于鱼半径外约 0.05R）')
-    ap.add_argument('--game-mode', choices=('auto', 'mod', 'vanilla'), default='auto',
-                    help='钓鱼小游戏模式：auto=自动识别（默认，检测红色扇形则为原版 A/D，否则 BetterFishing 跟球）；'
-                         'mod=强制 BetterFishing 指针球；vanilla=强制原版 A/D 旋转红色扇形')
     ap.add_argument('--vanilla-invert', action='store_true',
                     help='原版 A/D 方向映射取反（默认假设 D=角度增大、A=角度减小，运行中会自动纠正）')
     ap.add_argument('--ui-scale', type=float, default=1.0,
@@ -2004,7 +1968,7 @@ def main():
         print('=' * 72)
         print(' 免责声明 / DISCLAIMER')
         print(' 本项目仅供学习、研究与个人游戏辅助测试，不隶属于 Bethesda、Fallout 76、')
-        print(' BetterFishing 模组或其作者，也不代表官方。禁止用于商业用途、恶意破坏游戏')
+        print(' 或其作者，也不代表官方。禁止用于商业用途、恶意破坏游戏')
         print(' 平衡、影响其他玩家或违反游戏服务条款的行为。')
         print(' 使用本工具可能导致账号警告、封禁、数据异常或其他损失，所有风险由使用者')
         print(' 自行承担，作者不承担任何直接或间接责任。')
@@ -2453,8 +2417,8 @@ def main():
     last_player_box_time = 0.0
     prev_preview_mode = live_preview.mode
     last_full_frame = None
-    # Vanilla (no BetterFishing) minigame: A/D rotate the red wedge.
-    play_mode = None if args.game_mode == 'auto' else args.game_mode
+    # Vanilla minigame: A/D rotate the wedge.
+    play_mode = 'vanilla'
     vanilla_sector = None
     vanilla_sector_hint = None
     vanilla_sector_half = 25.0
@@ -2701,7 +2665,7 @@ def main():
                     continue
                 dial = cached_dial
                 prompts = last_prompts
-                if play_mode != 'mod' and not vst.get('virt_active'):
+                if not vst.get('virt_active'):
                     sec = v.find_vanilla_sector(
                         dframe, dcx_d, dcy_d, dr_d,
                         hint=vanilla_sector_hint,
@@ -2714,23 +2678,6 @@ def main():
                         vanilla_sector_half = sec.get('half_deg', vanilla_sector_half)
                         if not sec.get('held'):
                             vanilla_sector_hint_time = now
-                elif play_mode == 'mod' and args.game_mode == 'auto':
-                    _rad = v.find_vanilla_sector_radial(
-                        dframe, dcx_d, dcy_d, dr_d)
-                    if (_rad is not None and not _rad.get('held', False) and
-                            _rad.get('score', 0.0) >= 1.0 and
-                            18.0 <= _rad.get('width_deg', 0.0) <= 110.0):
-                        mod_wedge_hits += 1
-                        if mod_wedge_hits >= 2:
-                            play_mode = 'vanilla'
-                            vanilla_sector = _rad
-                            vanilla_sector_hint = _rad['center_deg']
-                            vanilla_sector_half = _rad.get('half_deg', 25.0)
-                            vanilla_sector_hint_time = now
-                            mod_wedge_hits = 0
-                            vanilla_release()
-                    else:
-                        mod_wedge_hits = 0
                 if play_mode != 'vanilla':
                     if not ball_init_sent:
                         ball = None
@@ -2802,7 +2749,7 @@ def main():
                             if fish is not None:
                                 last_fish_hint = (fish['x'], fish['y'])
                 if dial is not None:
-                    if play_mode != 'mod' and not vst.get('virt_active'):
+                    if not vst.get('virt_active'):
                         sec = v.find_vanilla_sector(
                             frame, dial['cx'], dial['cy'], dial['r'],
                             hint=vanilla_sector_hint,
@@ -2862,7 +2809,7 @@ def main():
                         last_fishing_activity = now
                         fish = v.find_fish(frame, dial['cx'], dial['cy'], dial['r'],
                                            hint=last_fish_hint)
-                        if play_mode != 'mod' and not vst.get('virt_active'):
+                        if not vst.get('virt_active'):
                             sec = v.find_vanilla_sector(
                                 frame, dial['cx'], dial['cy'], dial['r'],
                                 hint=vanilla_sector_hint,
@@ -2915,10 +2862,7 @@ def main():
             if dial is not None and fish is not None:
                 new_state = 'MINIGAME'
                 last_minigame_seen = now
-                a = math.radians(fish['angle_deg'])
-                tx = dial['cx'] + dial['r'] * args.aim_radius * math.cos(a)
-                ty = dial['cy'] + dial['r'] * args.aim_radius * math.sin(a)
-                last_target = (tx, ty)
+                last_target = (dial['cx'], dial['cy'])
                 last_target_time = now
             elif dial is not None and last_target is not None and now - last_target_time < 1.0:
                 # fish icon temporarily missed (glow/occlusion): keep previous aim briefly
@@ -3082,10 +3026,7 @@ def main():
                         vst['p_ref'] = None
                         vst['p_ref_time'] = 0.0
                         vst['last_calib'] = 0.0
-                        if args.game_mode == 'auto':
-                            play_mode = 'vanilla' if vanilla_sector is not None else 'mod'
-                        else:
-                            play_mode = args.game_mode
+                        play_mode = 'vanilla'
                     else:
                         mg_dial_miss_streak = 0
                         fast_ring_miss = 0
