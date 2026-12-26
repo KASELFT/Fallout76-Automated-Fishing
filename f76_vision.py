@@ -3793,7 +3793,12 @@ class BobberTracker:
                         abs(_cx - self.locked[0]) <= 22.0 and
                         abs(_cy - self.locked[1]) <= 22.0)
                     _blk['near_marker'] = _near_marker
-                    if _near_marker:
+                    # High model confidence always lights yellow: on orange
+                    # water the texture can stay high even after the bobber
+                    # is truly gone; prob=1.00 blocks must not stay green.
+                    if _p is not None and _p >= 0.92:
+                        _b_act = True
+                    elif _near_marker:
                         _b_act = bool(
                             (_p is not None and _tex is not None and
                              _p >= 0.48 and _tex < 0.88) or
@@ -4158,8 +4163,7 @@ class BobberTracker:
         sustained_cluster = bool(
             model_decision_enabled and self.model_base is not None and
             _csize >= 7 and self.disappear_frames >= 2 and hold_s >= 0.50 and
-            prob is not None and prob >= 0.95 and
-            tex_avg is not None and tex_avg < 0.70)
+            prob is not None and prob >= 0.95)
         cluster_ok = bool((model_decision_enabled and self.model_base is not None and
                            _csize >= _cmin and self.disappear_frames >= 2 and
                            hold_s >= _chold and visually_gone and
