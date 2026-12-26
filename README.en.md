@@ -4,9 +4,9 @@
 
 > 🖥️ **Fullscreen Supported**: works in **windowed, borderless fullscreen and exclusive fullscreen** modes, with verified common resolutions including 1280×720, 1600×900, 1920×1080, 2560×1440, 3200×1800 and 3840×2160. High-speed fullscreen capture is used automatically with a `PrintWindow` black-frame fallback; the startup menu also offers Auto / Exclusive-fullscreen-compatible / Desktop-capture-only modes.
 
-> 📦 **Portable / No-install build**: download `Automated-Fishing-portable-win64.zip` from [GitHub Releases](https://github.com/KASELFT/Fallout76-Automated-Fishing/releases/latest) (also stored at `dist/Automated-Fishing-portable-win64.zip`). It bundles the embedded Python runtime, NumPy, OpenCV, pywin32, bite model, templates and OCR script. Extract and double-click `run.bat`; **no Python installation, pip install or exe is required**. Only the Fallout 76 game itself is required; no mod is needed. The portable `run.bat` automatically raises the embedded `python.exe` integrity level to Medium, preventing Windows UIPI from silently blocking key/mouse input when extracted into Low-integrity folders such as Downloads.
+> 📦 **Portable / No-install build**: download `Automated-Fishing-portable-win64.zip` from [GitHub Releases](https://github.com/KASELFT/Fallout76-Automated-Fishing/releases/latest) (also stored at `dist/Automated-Fishing-portable-win64.zip`). It bundles the embedded Python runtime, NumPy, OpenCV, pywin32, bite model, templates and OCR script. Extract and double-click `run.bat`; **no Python installation, pip install or exe is required**. Only the Fallout 76 game itself is required. The portable `run.bat` automatically raises the embedded `python.exe` integrity level to Medium, preventing Windows UIPI from silently blocking key/mouse input when extracted into Low-integrity folders such as Downloads.
 
-> 🧩 **Vanilla A/D wedge minigame (no mod required)**: detects the dial wedge and fish icon, then presses A/D to rotate the wedge onto the fish using the shortest angular direction. No mod is required.
+> 🧩 **Vanilla A/D wedge minigame**: detects the dial wedge and fish icon, then presses A/D to rotate the wedge onto the fish using the shortest angular direction.
 
 > 🌊 **Fishing spot and bobber selection (important — read first)**:
 > - **Prefer a clean, open water surface with no floating debris, water plants, driftwood or rock reflections.** Floating objects, strong glare or complex reflections interfere with bobber locking and minigame recognition.
@@ -19,18 +19,20 @@
 
 ## Update summary
 
-- Improved night / dark-scene player view recognition (normal / reverse / facing).
-- Background V-key receiver: each fishing start and each V press triggers one position/player-box/landing-ROI/lure-position check; without V the stable view is kept.
-- Successful landing-position memory: within the same view and fishing UI session, a landing that reaches the minigame is remembered as an auxiliary bonus, but it never overrides a clearly confident current bobber peak; cleared on TAB exit, V view switch, 15 s without fishing, or a cast that returns to the start prompt without entering the minigame.
-- Black/white recognition: bottom prompt text, bait name and caught-fish OCR use black/white Otsu masks; pre/post landing detection adds a black/white difference feature.
-- Vanilla minigame improvements: red-wedge filtering against water reflections, virtual wedge calibration when the fish moves toward the centre, fixed A/D direction control, brief occlusion key hold.
-- Anti-stuck minigame check: periodic full-frame dial verification with consecutive-miss exit so bright-water red reflections cannot leave the state stuck in MINIGAME.
+- **Bite model is now a 3×3 multi-region ensemble**: the area around the locked bobber is split into 9 blocks of 64×64, each with an independent model instance (reference, 5-frame history, floating baseline, probability); any block with a sustained bite triggers the hook.
+- **Circular model view restored**, and the LIVE preview adds `MODEL BLOCKS 3x3`: all 9 regions are shown as circular center-disk model views with probability and offset (yellow = active/triggered block).
+- **Vanilla A/D wedge improvements**: radial color/brightness anomaly wedge detection resistant to bright-water reflections; virtual wedge reference calibration; outward-running/progress-drop drift detection with radial re-detection first and sweep fallback; fast-fish angular-velocity feed-forward, adaptive tighter tolerance and early braking.
+- **V key and position detection**: background V-key receiver; each fishing start and each V press triggers one view/player-box/ROI/lure-position check; without V the stable view is kept.
+- **Successful fishing position memory**: within the same view/session, a landing that reaches the minigame is remembered as an auxiliary bonus but never overrides a clearly confident current peak; cleared on TAB, V view switch, 15 s without fishing, or a cast that fails back to the start prompt.
+- **Black/white text recognition**: bottom prompt and bait names use local-contrast black/white stroke masks, so bright reverse-view backgrounds stay recognized; caught-fish OCR adds a black/white variant; landing detection adds a pre/post black/white difference feature.
+- **Anti-stuck minigame check**: periodic full-frame dial verification with consecutive-miss exit.
+- Vanilla A/D wedge minigame only; runs directly with no extra dependencies.
 
 ---
 
 ## Overview
 
-A fishing automation assistant for the **vanilla (no-mod) Fallout 76 (PC)** fishing minigame.
+A fishing automation assistant for the **vanilla Fallout 76 (PC)** fishing minigame.
 It captures the game window, recognizes the fishing UI state from screen pixels, and simulates keyboard/mouse input to:
 
 - Auto-cast when the bottom prompt shows `E) Cast` / `E) 抛竿`
@@ -40,7 +42,7 @@ It captures the game window, recognizes the fishing UI state from screen pixels,
 
 **Runs immediately on launch**: no start hotkey is required. When no fishing UI is detected, the tool stays in `IDLE` and does not move the mouse or press any keys.
 
-> This tool supports the vanilla (no-mod) A/D wedge minigame only; no mod is required.
+> This tool supports the vanilla A/D wedge minigame only.
 
 ---
 
@@ -66,7 +68,7 @@ Captured live from a 2560×1440 game client: the full video is 1280×720 with an
 - [Full game view + analysis indices (1 successful catch clip)](docs/media/three_cycles_full.mp4)
 - [Model view only (center grayscale disk, 5-frame history, model indices)](docs/media/three_cycles_model.mp4)
 
-### Vanilla (no-mod) detection examples
+### Vanilla detection examples
 
 #### Vanilla minigame: red wedge + fish
 
@@ -103,7 +105,7 @@ After casting, switch between the normal, reverse and facing-player views; the s
 ## Features
 
 - **Live preview window**: an always-on-top, non-activating window with its own GUI thread (never becomes "Not Responding" when vision/capture stalls):
-  - **LIVE view** (default): left = game frame with recognition overlays (state, prompt scores, bait, fixed ROI, **real-time orange player-character bounding box**, bobber lock, dial/fish, wedge direction); the player box is labelled `player normal/reverse/facing` when a silhouette is detected, or `player(est) ...` with the prior box when a dark frame temporarily hides the silhouette; right = what the bite model actually sees — grayscale center disk, 5-frame history, residual, plus `PROB / TX / HOLD / WD / CD / corr / PATCH / VOTE / LOCK METHOD`;
+  - **LIVE view** (default): left = game frame with recognition overlays (state, prompt scores, bait, fixed ROI, **real-time orange player-character bounding box**, bobber lock, dial/fish, wedge direction); the player box is labelled `player normal/reverse/facing` when a silhouette is detected, or `player(est) ...` with the prior box when a dark frame temporarily hides the silhouette; right = circular model view of the current best/triggering block (grayscale center disk, 5-frame history, residual) plus `PROB / TX / HOLD / WD / CD / corr / PATCH / VOTE / LOCK METHOD`; below the preview, `MODEL BLOCKS 3x3` shows all 9 region center-disk model views with per-block probability and offset (yellow = active/triggered);
   - **SNAPSHOT view**: click the top-right `SNAPSHOT` tab to show the complete live `fishing_snapshot.png` content (lure/game view, six landing checks, before/after patch comparison and model view), refreshed at ~3 fps; the `fishing_snapshot.png` file is updated live too; click the top-left `LIVE` tab to return;
   - SNAPSHOT mode resizes automatically (beside the game when windowed; top-right with capture self-masking when fullscreen);
   - Start in snapshot mode with `--preview-mode snapshot`; disable with `--no-preview`.
@@ -139,9 +141,12 @@ After casting, switch between the normal, reverse and facing-player views; the s
   - Peaks are clustered by proximity and scored with `prominence × compactness`; majority cluster wins, with a strong-single exception when one candidate is >=1.5x the runner-up;
   - Fixed narrow landing zones per view are never widened (prevents locking onto the bottom HUD prompt);
   - Golden/bright water uses small bobber appearance templates (`ml/weights/bobber_tpl_*.png`) as fallback.
-- **Tiny grayscale bite model (included in this repo)**:
+- **Multi-region parallel grayscale bite model (included in this repo)**:
   - `ml/weights/bite_model.npz`: `45 → 32(ReLU) → 1(sigmoid)`, ~1500 params, pure NumPy inference;
-  - Uses only the **center disk** around the locked bobber over the last **5 frames**: grayscale residual, center texture, and frame-to-frame motion; no color, no surrounding water rings;
+  - The area around the locked bobber is divided into a **3×3 grid of 9 blocks** of 64×64 (36 px step);
+  - Every block is an independent model instance: independent pre-cast reference, 5-frame history, floating baseline, probability/texture/disappear frames;
+  - **ANY block** meeting the bite condition triggers the hook — no longer dependent on the single center block;
+  - Each block uses only the center disk over the last 5 frames: grayscale residual, center texture, frame-to-frame motion; no color;
   - Normalized by the current cast's floating baseline;
   - A bite requires the center to stay completely disappeared:
     - `prob ≥ 0.55 and tx < 0.84`, or strong collapse `tx < 0.62`;
@@ -152,7 +157,13 @@ After casting, switch between the normal, reverse and facing-player views; the s
     - bright/neutral bobbers (e.g. Quantum Cola) still hook when the tiny model does not fire; the same rules apply when the model is missing or `--no-bite-model`;
   - Short dips, small waves, and fake-bite bobbing do not trigger.
   - Trained on dark/golden true/fake bite videos with 5× oversampling and 300 epochs.
-- **Vanilla minigame A/D wedge control**: detects the dial wedge and fish, computes the shortest signed fish-vs-wedge angular error, holds/releases A/D with angular-velocity-based early release, and releases keys on pause/end/focus-loss/exit. Wedge detection uses a bright-water-resistant radial color/brightness anomaly detector.
+- **Vanilla minigame A/D wedge control**:
+  - Radial color/brightness anomaly wedge detection (subtract each radius' circular median, average anomaly across radii, pick the best contiguous angular run) resistant to orange/red water reflections;
+  - Fish icon prefers the bright pale-gold body under the dark dial filter, red outline as fallback;
+  - When fish progress rises, record the wedge reference once and switch to sticky virtual-wedge tracking instead of alternating detection methods;
+  - Fast fish following: fish angular-velocity feed-forward, adaptive tighter deadband for fast fish, early braking, short-occlusion key hold;
+  - Drift recovery: when the fish runs outward / progress clearly drops, re-detect the real wedge with the radial detector first; fall back to a sweep only if detection stays invalid; re-anchor when progress rises again;
+  - Keys are released on pause/end/focus-loss/exit.
 - **Automatic debug trace**: records per-frame minigame coordinates and control logic to `local_artifacts/trace/<timestamp>/trace.jsonl` with matching dial screenshots under `frames/` (newest 3 sessions kept; disable with `--no-trace`).
 - **Recording tools**:
   - `--record-video`: full game view + analysis indices video;
@@ -189,7 +200,7 @@ More analysis: [docs/game-analysis.md](docs/game-analysis.md).
 - Windows 10 / 11
 - Python 3.10+ (developed on Python 3.11)
 - Fallout 76 on PC (current UI language: **Simplified Chinese**; other languages require replacing the bottom prompt templates)
-- Vanilla game works out of the box; no mod is needed
+- Vanilla game works out of the box
 - Recommended: 16:9 windowed/borderless game window, kept in the foreground
 - Fullscreen supported: borderless fullscreen uses desktop capture directly; exclusive fullscreen / black frames auto-fallback to `PrintWindow` (`--capture-mode auto|screen|printwindow`)
 
@@ -341,7 +352,7 @@ Fallout76AutoFish/
 - **High resolution / fullscreen (including 3840×2160)**
   - Prompt, bait-name and out-of-bait message detection automatically downscales 4K frames to 1080p for matching, cutting per-frame cost so the hook key is pressed in time.
   - `--ui-scale 0.9~1.1` remains available for HUD scale tweaks.
-- **Star / atom tag translation mods**
+- **Interfaces with star / atom symbols**
   - Bait matching checks both the full label and the first two distinctive characters (普通 / 改良 / 卓越), tolerating extra star/atom tag symbols.
   - If three D presses (one full bait cycle) still do not confirm the target name, auto-switching stops and fishing continues with the current bait instead of looping forever.
 - **Chinese folder paths**

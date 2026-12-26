@@ -401,7 +401,7 @@ def move_mouse_to(x: int, y: int, _max_step: int = 400):
     """Move cursor to (x,y) using relative steps, then correct with absolute.
 
     Some game UIs read raw mouse deltas (relative) rather than absolute cursor
-    position; sending relative movement makes the fishing-mod "ball" (Dot_mc)
+    position; sending relative movement in legacy pointer helpers
     appear and follow the cursor angle, while the absolute correction guarantees
     the OS cursor ends exactly on target.
     """

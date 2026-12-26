@@ -715,7 +715,7 @@ class Vision:
                 'progress': progress, 'area': area}
 
     def find_ball(self, frame, cx, cy, r, near=None, max_jump=110.0):
-        """Find the BetterFishing mouse pointer 'ball' (Dot_mc) inside the dial.
+        """Legacy pointer helper (unused in vanilla A/D mode).
 
         The ball is a small solid pale-gold circle (~12 px radius at R=327) while
         the pivot dot sits at the exact centre and the fish icon is much larger.
@@ -946,7 +946,7 @@ class Vision:
         gch = roi[:, :, 1].astype(np.int16)
         rch = roi[:, :, 2].astype(np.int16)
         # Translucent red wedge over the dark scene: R clearly dominates G/B
-        # but is not the bright saturated red outline of the BetterFishing fish.
+        # but is not the bright saturated red outline of the fish icon.
         red = ((rch > 45) & ((rch - gch) > 18) & ((rch - bch) > 14) &
                (rch > 1.32 * gch) & (rch > 1.22 * bch))
         lcx, lcy = cx - x0, cy - y0
@@ -1055,7 +1055,7 @@ class Vision:
 
 
 class BobberTracker:
-    # Landing zones of the three BetterFishing camera views (1280x720 normalized).
+    # Landing zones of the three fishing camera views (1280x720 normalized).
     VIEW_ZONES = {
         'normal': (0.57, 0.68, 0.69, 0.85),   # camera behind player
         'reverse': (0.40, 0.66, 0.56, 0.84),  # character on the right

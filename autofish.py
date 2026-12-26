@@ -2490,6 +2490,7 @@ def main():
         'p_hist': [], 'sweep_active': False, 'sweep_since': 0.0,
         'last_drift': 0.0, 'last_rise_time': 0.0,
         'recalib_active': False, 'recalib_since': 0.0,
+        'fish_ang': None, 'fish_time': 0.0, 'fish_vel': 0.0,
     }
 
     def vanilla_release():
@@ -3092,6 +3093,9 @@ def main():
                         vst['last_rise_time'] = 0.0
                         vst['recalib_active'] = False
                         vst['recalib_since'] = 0.0
+                        vst['fish_ang'] = None
+                        vst['fish_time'] = 0.0
+                        vst['fish_vel'] = 0.0
                         play_mode = 'vanilla'
                     else:
                         mg_dial_miss_streak = 0
@@ -3185,8 +3189,7 @@ def main():
                     ball_prev_pos = (ball['x'], ball['y'])
                     last_ball_pos = (ball['x'], ball['y'])
                 if play_mode == 'vanilla':
-                    # Vanilla (no BetterFishing) minigame: A/D rotate the red
-                    # wedge around the dial centre; keep the wedge centred on
+                    # Vanilla minigame: A/D rotates the wedge around the dial centre; keep it
                     # the fish and always turn the shortest angular direction.
                     mouse_driver.clear_pending()
                     # Progress-confirmed wedge calibration: when the fish is
@@ -3364,26 +3367,48 @@ def main():
                         flip = bool(vst['flip'])
                         plus_key = 'A' if flip else 'D'
                         minus_key = 'D' if flip else 'A'
-                        tol = max(2.0, min(7.0, half * 0.30))
-                        # Predicted error after keyboard/input latency: wedge
-                        # moving toward fish reduces err by vel*lead.
-                        lead = 0.07
-                        pred = ((err - vst['vel'] * lead + 180.0) % 360.0) - 180.0
+                        # Fish angular velocity feed-forward: fast-moving
+                        # fish are common at some spots; aim at a predicted
+                        # fish angle instead of the stale current angle.
+                        _fdt = now - vst.get('fish_time', 0.0)
+                        if (vst.get('fish_ang') is not None and
+                                0.005 < _fdt < 0.35):
+                            _inst = ((fa - vst['fish_ang'] + 180.0) % 360.0) - 180.0
+                            _inst /= _fdt
+                            _inst = max(-360.0, min(360.0, _inst))
+                            _a_ema = (0.75 if (_inst * vst.get('fish_vel', 0.0)) < 0.0
+                                      else 0.45)
+                            vst['fish_vel'] = ((1.0 - _a_ema) * vst.get('fish_vel', 0.0) +
+                                               _a_ema * _inst)
+                        else:
+                            vst['fish_vel'] = 0.0
+                        vst['fish_ang'] = fa
+                        vst['fish_time'] = now
+                        _fvel = float(vst.get('fish_vel', 0.0))
+                        _flead = min(0.12, 0.045 + abs(_fvel) * 0.0007)
+                        _fa_pred = (fa + _fvel * _flead + 180.0) % 360.0 - 180.0
+                        err_f = ((_fa_pred - wa + 180.0) % 360.0) - 180.0
+                        _fast_fish = abs(_fvel) >= 55.0
+                        tol = max(1.5, min(5.5, half * (0.20 if _fast_fish else 0.26)))
+                        # Predicted residual after remaining wedge motion
+                        # (smaller wedge lead because fish movement is already
+                        # compensated by err_f).
+                        pred = ((err_f - vst['vel'] * 0.035 + 180.0) % 360.0) - 180.0
                         held = vst['held']
                         want = 0
-                        if abs(err) <= tol:
+                        if abs(err_f) <= tol:
                             want = 0
                         elif held is not None:
                             held_sign = 1 if held == plus_key else -1
-                            if err * held_sign < 0.0:
+                            if err_f * held_sign < 0.0:
                                 want = 0  # wrong direction: release/switch
-                            elif abs(pred) <= tol * 0.65:
+                            elif abs(pred) <= tol * (0.35 if _fast_fish else 0.55):
                                 want = 0  # brake early to avoid overshoot
                             else:
                                 want = held_sign
                         else:
-                            if abs(pred) > tol + 1.5 or abs(err) > tol * 1.6:
-                                want = 1 if err > 0.0 else -1
+                            if abs(err_f) > tol + (0.5 if _fast_fish else 1.5):
+                                want = 1 if err_f > 0.0 else -1
                         want_key = (plus_key if want > 0 else
                                     (minus_key if want < 0 else None))
                         if want_key != vst['held']:
@@ -3411,6 +3436,9 @@ def main():
                             'vanilla_rate': round(vst.get('rate', 60.0), 1),
                             'vanilla_sweep': bool(vst.get('sweep_active')),
                             'vanilla_recalib': bool(vst.get('recalib_active')),
+                            'vanilla_fish_vel': round(float(vst.get('fish_vel', 0.0)), 1),
+                            'vanilla_fish_pred_deg': round(_fa_pred, 1),
+                            'vanilla_fast_fish': bool(_fast_fish),
                         })
                 elif fish is not None and dial is not None and last_fish_angle is not None and not args.dry_run:
                     # Closed-loop mouse tracking on the center->fish line.
