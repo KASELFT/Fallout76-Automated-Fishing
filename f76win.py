@@ -80,54 +80,167 @@ class INPUT(ctypes.Structure):
     _fields_ = [('type', wt.DWORD), ('u', _INPUTUNION)]
 
 
+_GAME_EXES = (
+    'fallout76.exe',
+    'project76_gamepass.exe',
+    'project76.exe',
+)
+_GAME_CLASSES = ('fallout76', 'project76', 'project76gamepass')
+_GAME_TITLES = (
+    'fallout76', 'fallout76pc', '辐射76', '異塵餘生76',
+    'project76', 'project76gamepass',
+)
+
+
+def _norm_win_title(t):
+    t = (t or '').strip().lower()
+    return ''.join(ch for ch in t if ch.isalnum())
+
+
+class _PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [
+        ('dwSize', wt.DWORD),
+        ('cntUsage', wt.DWORD),
+        ('th32ProcessID', wt.DWORD),
+        ('th32DefaultHeapID', ctypes.c_size_t),
+        ('th32ModuleID', wt.DWORD),
+        ('cntThreads', wt.DWORD),
+        ('th32ParentProcessID', wt.DWORD),
+        ('pcPriClassBase', wt.LONG),
+        ('dwFlags', wt.DWORD),
+        ('szExeFile', wt.WCHAR * 260),
+    ]
+
+
+def _process_exe_map():
+    """PID -> exe basename from a Toolhelp snapshot (no process open needed)."""
+    out = {}
+    try:
+        k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        TH32CS_SNAPPROCESS = 0x2
+        snap = k32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+        if snap in (0, -1, wt.HANDLE(-1).value):
+            return out
+        try:
+            pe = _PROCESSENTRY32W()
+            pe.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
+            ok = k32.Process32FirstW(snap, ctypes.byref(pe))
+            while ok:
+                out[int(pe.th32ProcessID)] = (pe.szExeFile or '').lower()
+                ok = k32.Process32NextW(snap, ctypes.byref(pe))
+        finally:
+            k32.CloseHandle(snap)
+    except Exception:
+        pass
+    return out
+
+
+def _process_exe_basename(pid):
+    """Best-effort exe basename for a PID (works for protected Game Pass procs)."""
+    exe = ''
+    try:
+        handle = win32api.OpenProcess(0x1000, False, pid)  # QUERY_LIMITED_INFORMATION
+    except Exception:
+        handle = None
+    if handle is not None:
+        try:
+            k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+            fn = getattr(k32, 'QueryFullProcessImageNameW', None)
+            if fn is not None:
+                buf = ctypes.create_unicode_buffer(1024)
+                size = wt.DWORD(len(buf))
+                fn.argtypes = [wt.HANDLE, wt.DWORD, wt.LPWSTR, ctypes.POINTER(wt.DWORD)]
+                fn.restype = wt.BOOL
+                if fn(int(handle), 0, buf, ctypes.byref(size)):
+                    exe = buf.value
+        except Exception:
+            pass
+        if not exe:
+            try:
+                exe = win32process.GetModuleFileNameEx(handle, 0)
+            except Exception:
+                exe = ''
+        try:
+            win32api.CloseHandle(handle)
+        except Exception:
+            pass
+    return os.path.basename(exe or '').lower()
+
+
+def _window_info(h, exe_map=None):
+    cls = win32gui.GetClassName(h)
+    title = win32gui.GetWindowText(h)
+    _, pid = win32process.GetWindowThreadProcessId(h)
+    exe = (exe_map or {}).get(pid, '')
+    if not exe:
+        exe = _process_exe_basename(pid)
+    l, t, r, b = win32gui.GetClientRect(h)
+    has_area = (r - l) > 100 and (b - t) > 100
+    return cls, title, pid, exe, has_area
+
+
+def list_game_window_candidates(limit=15):
+    """Visible top-level windows for troubleshooting 'game not found'."""
+    out = []
+    exe_map = _process_exe_map()
+    def cb(h, _):
+        try:
+            if not win32gui.IsWindowVisible(h):
+                return True
+            cls, title, pid, exe, has_area = _window_info(h, exe_map)
+            l, t, r, b = win32gui.GetClientRect(h)
+            area = max(0, r - l) * max(0, b - t)
+            out.append((area, h, cls, title, pid, exe, has_area))
+        except Exception:
+            pass
+        return True
+    win32gui.EnumWindows(cb, None)
+    out.sort(reverse=True)
+    return out[:limit]
+
+
 def find_game_window(title_substr: str = 'Fallout76'):
     """Find the visible top-level Fallout 76 game window. Returns hwnd or 0.
 
-    IMPORTANT: do NOT match by title substring — a File Explorer folder named
-    "Fallout76AutoFish" also contains the substring "Fallout76" and would be
-    picked instead of the game (causing "not foreground" forever).  The game's
-    window class and exact title are both "Fallout76"; process image name
-    Fallout76.exe is the final fallback.
+    Supports Steam/Xbox app (Fallout76.exe) and Microsoft Store / Game Pass
+    (Project76_GamePass.exe).  Also accepts "Fallout 76" (with a space) and
+    localized titles, plus the ApplicationFrameWindow UWP fallback.
     """
     class_hits = []
     title_hits = []
     exe_hits = []
+    uwp_hits = []
+    want = _norm_win_title(title_substr or 'Fallout76')
+    titles = set(_GAME_TITLES) | {want}
+    exe_map = _process_exe_map()
 
     def cb(h, _):
         try:
             if not win32gui.IsWindowVisible(h):
                 return True
-            cls = win32gui.GetClassName(h)
-            title = win32gui.GetWindowText(h)
-            l, t, r, b = win32gui.GetClientRect(h)
-            has_area = (r - l) > 100 and (b - t) > 100
-            # IMPORTANT: fullscreen games often minimize/zero their client rect
-            # when the user alt-tabs out to launch run.bat.  Keep the window even
-            # with a 0x0 client rect and let the main loop wait for foreground,
-            # instead of falsely reporting "game not found".
-            if cls.lower() == 'fallout76':
+            cls, title, pid, exe, has_area = _window_info(h, exe_map)
+            cl = cls.lower()
+            nt = _norm_win_title(title)
+            # IMPORTANT: keep zero-area fullscreen windows (alt-tabbed out).
+            if cl in _GAME_CLASSES:
                 class_hits.append((0 if has_area else 1, h))
                 return True
-            if title == title_substr:
+            if nt in titles or (nt == 'fallout76' and 'autofish' not in nt):
                 title_hits.append((0 if has_area else 1, h))
                 return True
-            _, pid = win32process.GetWindowThreadProcessId(h)
-            handle = win32api.OpenProcess(0x1000, False, pid)  # QUERY_LIMITED_INFORMATION
-            try:
-                exe = win32process.GetModuleFileNameEx(handle, 0).lower()
-            finally:
-                try:
-                    win32api.CloseHandle(handle)
-                except Exception:
-                    pass
-            if exe.endswith('\\fallout76.exe'):
+            if exe in _GAME_EXES:
                 exe_hits.append((0 if has_area else 1, h))
+                return True
+            # UWP wrapper: ApplicationFrameWindow whose child is the game's
+            # CoreWindow.  Only used as a last-resort fallback.
+            if cl == 'applicationframewindow' and nt in titles:
+                uwp_hits.append((0 if has_area else 1, h))
         except Exception:
             pass
         return True
 
     win32gui.EnumWindows(cb, None)
-    for group in (class_hits, title_hits, exe_hits):
+    for group in (class_hits, title_hits, exe_hits, uwp_hits):
         if group:
             group.sort(key=lambda x: x[0])
             return group[0][1]

@@ -49,7 +49,7 @@ Details, training and the 37-bait grouped report:
 ## Requirements
 
 - Windows 10/11;
-- Fallout 76;
+- Fallout 76 (Steam/Xbox App and Microsoft Store / Game Pass: `Fallout76.exe` and `Project76_GamePass.exe` are supported);
 - The portable build bundles Python, NumPy, OpenCV and pywin32; source runs need Python 3.10+ and `requirements.txt`;
 - Catch-name OCR uses the built-in `Windows.Media.Ocr`; install the Chinese OCR language pack for best results.
 
@@ -123,7 +123,8 @@ local_artifacts/         local traces/videos/debug data (not packaged)
 
 - Strong glare, plants/logs, fast current or low-contrast bobber colors reduce reliability;
 - Game updates, non-Chinese UI or custom HUDs may require template recalibration;
-- Only the vanilla A/D wedge minigame is supported.
+- Only the vanilla A/D wedge minigame is supported;
+- If the game window is still not found, the console prints visible window class/title/exe diagnostics for troubleshooting.
 
 ## License
 

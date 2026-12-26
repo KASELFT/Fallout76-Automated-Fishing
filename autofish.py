@@ -2258,6 +2258,15 @@ def main():
     hwnd = find_game_window()
     if not hwnd:
         print('找不到 Fallout76 窗口，请先启动游戏。')
+        try:
+            from f76win import list_game_window_candidates
+            print('检测到的可见窗口（用于排查 Microsoft Store / Game Pass 版本）：')
+            for area, hh, cls, title, pid, exe, _ha in list_game_window_candidates(12):
+                print('  hwnd=%s class=%s title=%r pid=%s exe=%s area=%s' % (
+                    hh, cls, title, pid, exe or '?', area))
+        except Exception:
+            pass
+        print('支持的可执行文件: Fallout76.exe / Project76_GamePass.exe')
         return 1
 
     fish_log_path = os.path.join(BASE_DIR, 'caught_fish.txt')
