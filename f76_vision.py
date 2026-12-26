@@ -1147,6 +1147,10 @@ class BobberTracker:
         self.precast_stack = []
         # Optional tiny reference-conditioned bite model (ml/weights/bite_model.npz)
         self.bite_model = None
+        # Optional dedicated bail/bobber landing-location patch scorer
+        self.landing_model = None
+        self._landing_last = None
+        self._landing_hits = 0
         # Optional bobber appearance templates for environments where the
         # bobber merges with bright water/shore in blob segmentation.
         self.bobber_templates = []
@@ -1194,6 +1198,50 @@ class BobberTracker:
             print('加载咬钩模型失败:', e)
             self.bite_model = None
             return False
+
+    def load_landing_model(self, path):
+        if not path or not os.path.isfile(path):
+            return False
+        try:
+            from ml.landing_model import load_landing_model
+            self.landing_model = load_landing_model(path)
+            return self.landing_model is not None
+        except Exception:
+            self.landing_model = None
+            return False
+
+    def _landing_model_probe(self, small, now):
+        """Run the landing-location patch scorer inside the active ROI.
+
+        Requires 2 consecutive confident predictions within 12px before it
+        can override/replace the hand-crafted landing detector.
+        """
+        if self.landing_model is None or self.water_ref is None:
+            return None
+        if self.water_ref.shape[:2] != small.shape[:2]:
+            return None
+        try:
+            from ml.landing_model import locate_landing
+            res = locate_landing(small, self.water_ref, self.roi,
+                                 self.landing_model, step=10, refine_step=2)
+            if res is None:
+                return None
+            x, y, score = res
+            if score < 0.85:
+                self._landing_last = None
+                self._landing_hits = 0
+                return None
+            last = self._landing_last
+            if (last is not None and now - last[2] <= 1.2 and
+                    math.hypot(x - last[0], y - last[1]) <= 12.0):
+                self._landing_hits = int(getattr(self, '_landing_hits', 0)) + 1
+            else:
+                self._landing_hits = 1
+            self._landing_last = (x, y, now)
+            return {'x': float(x), 'y': float(y), 'score': float(score),
+                    'hits': int(self._landing_hits)}
+        except Exception:
+            return None
 
     def clear_water_reference(self):
         """Forget the pre-cast water reference (call when entering WAITING)."""
@@ -2288,6 +2336,8 @@ class BobberTracker:
     def _drop_lock_for_reacquire(self, small, now):
         """Drop a stale/invalid lock and restart acquisition in current ROI."""
         self.locked = None
+        self._landing_last = None
+        self._landing_hits = 0
         self.lock_method = ''
         self.stable_spot_info = None
         self.last_diff_debug = None
@@ -3029,6 +3079,18 @@ class BobberTracker:
             need_buf = max(2, int(getattr(self, '_lock_need_frames',
                                           self.search_buf)))
             if len(self.stack) >= need_buf:
+                # Dedicated landing-location model: scan the active ROI for
+                # the bait's landing patch and require 2 stable hits.
+                lm_cand = None
+                try:
+                    lm_cand = self._landing_model_probe(small, now)
+                except Exception:
+                    lm_cand = None
+                lm_xy = ((lm_cand['x'], lm_cand['y'])
+                         if (lm_cand is not None and
+                             (lm_cand.get('hits', 0) >= 2 or
+                              lm_cand.get('score', 0.0) >= 0.94))
+                         else None)
                 # First: locate the stable in-water bobber directly from the
                 # frames recorded right after E) 开始卷线 appears.
                 self.stable_spot_info = None
@@ -3082,6 +3144,12 @@ class BobberTracker:
                         tlock = self._bright_lock(self.stack)
                     if tlock is None:
                         tlock = self._diff_lock(self.stack, ds)
+                if lm_xy is not None:
+                    # The landing model scans the whole active ROI and needs
+                    # either 2 stable hits or one very high-confidence hit;
+                    # it takes precedence over the hand detector.
+                    tlock = lm_xy
+                    self.lock_method = 'landing_model'
                 if tlock is not None:
                     x, y = tlock
                     # Reject candidates outside the active view ROI.
@@ -3096,6 +3164,15 @@ class BobberTracker:
                     x, y = tlock
                     self.locked = (float(x), float(y))
                     self.lock_scale = ds
+                    if (self.stable_spot_info is None and
+                            lm_cand is not None):
+                        self.stable_spot_info = {
+                            'x': float(x), 'y': float(y), 'model': True,
+                            'model_score': float(lm_cand.get('score', 0.0)),
+                            'patch': 0.0, 'patch_info': {}}
+                    if str(self.lock_method).startswith('landing_model'):
+                        self._landing_last = None
+                        self._landing_hits = 0
                     # Never infer the camera view from overlapping ROI
                     # coordinates; trust the stabilized view classifier.
                     if cur_view_now in self.VIEW_ZONES:

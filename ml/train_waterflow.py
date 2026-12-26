@@ -151,7 +151,7 @@ def _make_sequence(kind, water_patches, sprites, rng, n_tail=10):
     frames = []
     for i in range(total):
         fr = _flow_frame(seed, i, vx, vy, amp, freq, phase, rng, bright=bright)
-        if kind in ('bobber_flow', 'bobber_rapid', 'gone'):
+        if kind in ('bobber_flow', 'bobber_rapid', 'bob_dip', 'bob_sway', 'gone'):
             if sprites:
                 sp = sprites[int(rng.integers(0, len(sprites)))]
                 if i < n_stable:
@@ -164,9 +164,26 @@ def _make_sequence(kind, water_patches, sprites, rng, n_tail=10):
                     dx = float(3.2 * np.sin(t * 1.9 + phase))
                     dy = float(4.5 * np.sin(t * 2.7 + phase * 0.7))
                     br = float(1.0 + 0.22 * np.sin(t * 2.3 + phase))
+                elif kind == 'bob_dip':
+                    # brief shallow nibble dips: down 2-4 px + darken briefly,
+                    # always comes back (never a full disappearance)
+                    t = i - n_stable
+                    cyc = t % 6
+                    if cyc in (2, 3):
+                        dx = float(0.8 * np.sin(phase))
+                        dy = float(2.5 + (1.5 if cyc == 2 else 0.5))
+                        br = 0.62 if cyc == 2 else 0.78
+                    else:
+                        dx = float(rng.normal(0, 0.4)); dy = float(rng.normal(0, 0.4))
+                        br = 1.0
+                elif kind == 'bob_sway':
+                    # gentle side-to-side bait drift with slight wobble
+                    t = i - n_stable
+                    dx = float(4.0 * np.sin(t * 1.25 + phase))
+                    dy = float(1.6 * np.cos(t * 1.7 + phase))
+                    br = float(1.0 + 0.08 * np.sin(t * 1.8 + phase))
                 elif kind == 'gone':
                     t = i - n_stable
-                    # fade out early in the tail; no bobber afterwards
                     if t >= 2:
                         frames.append(fr)
                         continue
@@ -202,9 +219,12 @@ def _make_sequence(kind, water_patches, sprites, rng, n_tail=10):
 
 def build_flow_dataset(water_patches, sprites, rng, n_each=100):
     """Create feature rows for water/current/rapid-jitter vs disappearance."""
-    kinds = ['flow', 'bobber_flow', 'bobber_rapid', 'gone']
+    kinds = ['flow', 'bobber_flow', 'bobber_rapid', 'bob_dip',
+             'bob_sway', 'gone']
     counts = {'flow': n_each, 'bobber_flow': n_each,
-              'bobber_rapid': n_each, 'gone': max(30, n_each // 2)}
+              'bobber_rapid': n_each, 'bob_dip': n_each,
+              'bob_sway': max(20, n_each // 2),
+              'gone': max(30, n_each // 2)}
     X, y, groups = [], [], []
     for kind in kinds:
         for si in range(counts[kind]):
@@ -288,7 +308,8 @@ def main():
         prob = mdl.predict_proba(Xte, mean, std)
         pred = prob >= 0.5
         out = {}
-        for kind in ('flow', 'bobber_flow', 'bobber_rapid', 'gone'):
+        for kind in ('flow', 'bobber_flow', 'bobber_rapid', 'bob_dip',
+                     'bob_sway', 'gone'):
             sel = [i for i, (k, _) in enumerate(gte) if k == kind]
             if not sel:
                 continue

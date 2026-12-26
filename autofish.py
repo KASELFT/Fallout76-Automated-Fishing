@@ -2007,6 +2007,9 @@ def main():
     ap.add_argument('--no-bite-model', action='store_true',
                     help='禁用小咬钩模型，仅使用水面参照规则判定')
     ap.add_argument('--no-auto-cast', action='store_true', help='只做提竿/控盘，不自动按 E 抛竿')
+    ap.add_argument('--landing-model', default='auto',
+                    help='鱼饵落水位置定位模型：auto=自动加载 '
+                         'ml/weights/landing_model.npz；off=只用规则检测；也可填写模型路径')
     ap.add_argument('--minigame-model', default='auto',
                     help='抓鱼小游戏 A/D 控制模型：auto=自动加载 '
                          'ml/weights/minigame_policy.npz（默认，低置信度时回退规则）；'
@@ -2308,6 +2311,16 @@ def main():
             print(' 咬钩小模型: 已加载 (%s)' % _display_path(model_path))
         else:
             print(' 咬钩小模型: 未找到/加载失败 (%s)，使用规则回退' % _display_path(model_path))
+    # Dedicated bait-landing-position model (ml/train_landing.py).
+    _lm = str(getattr(args, 'landing_model', 'auto') or 'auto').strip()
+    if _lm.lower() != 'off':
+        _lmp = _lm
+        if _lm.lower() in ('auto', 'on', 'true', '1', ''):
+            _lmp = os.path.join(RES_DIR, 'ml', 'weights', 'landing_model.npz')
+        if os.path.isfile(_lmp) and bobber.load_landing_model(_lmp):
+            print(' 落水定位模型: 已加载 (%s)' % _display_path(_lmp))
+        else:
+            print(' 落水定位模型: 未找到/加载失败 (%s)，使用规则回退' % _display_path(_lmp))
     # Optional learned A/D minigame policy (trained by ml/train_minigame.py).
     minigame_policy = None
     _mgm = str(getattr(args, 'minigame_model', 'auto') or 'auto').strip()

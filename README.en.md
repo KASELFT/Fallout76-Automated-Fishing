@@ -20,6 +20,8 @@
 ## Update summary
 
 - **Bite detection now triggers correctly in all views (reverse / facing / after V switch)**: model decisions are no longer disabled for the synthetic post-cast reference.
+- **Dedicated bait landing-position model**: scans the current view ROI for the landing patch; real-recording errors ~6.8 px (testpair2) and ~1.4 px (testpair3); used as high-confidence override of the rule detector, default `--landing-model auto`, disable with `off`.
+- **Bait action model strengthened**: added short shallow nibble dips, side-to-side sway and rapid jitter negatives; shallow-dip FP 3.5%→1.6%, rapid-jitter FP 1.0%→0%, disappearance recall 96%, floating false triggers 0.
 - **Wedge detection fix**: radial detector now uses signed brightness-redness evidence for both pale-highlighted and red wedges (no longer treats water reflections as a wedge); drift detection is tightened (recalibrate on >=0.045 progress drop or 1 s aligned stall).
 - **Minigame policy retrained** with sensor-angle noise augmentation and the latest real failure runs.
 - **New minigame A/D control policy**: 16-dim state → 48(ReLU) → 3 actions (release/A/D), trained from simulator expert trajectories plus real debug traces; loaded by default (`--minigame-model auto`) with low-confidence fallback to the rule controller; `--minigame-model off` disables it.
