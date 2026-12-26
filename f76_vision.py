@@ -3660,11 +3660,15 @@ class BobberTracker:
                     _blk['wd'] = _wd
                     _blk['peak'] = _pk
                     _blk['gray'] = _gclose
+                    # Sensitivity lowered: require a clearly higher bite
+                    # probability and a deeper texture collapse before a
+                    # block lights yellow.  A large cluster still triggers on
+                    # a real bite (prob ~1.0, tex very low).
                     _b_act = bool(
                         (_p is not None and _tex is not None and
-                         _p >= 0.55 and _tex < 0.84) or
-                        (_tex is not None and _tex < 0.62 and
-                         (_p is None or _p >= 0.30)))
+                         _p >= 0.72 and _tex < 0.78) or
+                        (_p is not None and _tex is not None and
+                         _p >= 0.52 and _tex < 0.56))
                     _blk['active'] = _b_act
                     _blocks_snapshot.append({
                         'idx': _blk['idx'], 'dx': _blk['dx'], 'dy': _blk['dy'],
@@ -3942,7 +3946,7 @@ class BobberTracker:
             ((not present) and self.miss_frames >= 2 and water_ok and
              (corr_low or (self.baseline >= 8 and color_ok))))
         model_ok = bool(model_decision_enabled and self.model_base is not None and
-                        self.disappear_frames >= 2 and hold_s >= 0.12 and
+                        self.disappear_frames >= 2 and hold_s >= 0.14 and
                         disappeared_ok)
         # Associated-cluster bite rule: a large connected group (>=3 blocks)
         # of active yellow regions, sustained for >=0.10 s, is itself a bite
@@ -3951,9 +3955,9 @@ class BobberTracker:
         # reverse/facing/V-switched views reliable.
         _csize = int(getattr(self, '_mb_cluster_size', 0))
         cluster_ok = bool(model_decision_enabled and self.model_base is not None and
-                          _csize >= 3 and self.disappear_frames >= 2 and
-                          hold_s >= 0.10 and
-                          (disappeared_ok or _csize >= 5))
+                          _csize >= 5 and self.disappear_frames >= 2 and
+                          hold_s >= 0.14 and
+                          (disappeared_ok or _csize >= 8))
         # Otherwise fall back to the rule detector even when the model is
         # loaded: some bobbers/scenes are rejected by the tiny model, and the
         # rule path is what catches those real bites.

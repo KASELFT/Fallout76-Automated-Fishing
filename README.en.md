@@ -20,7 +20,7 @@
 ## Update summary
 
 - **Bite detection now triggers correctly in all views (reverse / facing / after V switch)**: model decisions are no longer disabled for the synthetic post-cast reference.
-- **Connected yellow-cluster bite rule**: neighboring active blocks in the 7x5 grid form connected components; a cluster of >=3 blocks sustained for >=0.10 s is a bite, and a large cluster (>=5) triggers even if the water-reference rule disagrees; the preview shows the whole yellow cluster and `cluster=N`.
+- **Connected yellow-cluster bite rule**: neighboring active blocks in the 7x5 grid form connected components; a cluster of >=5 blocks sustained for >=0.14 s is a bite, and a large cluster (>=8) triggers even if the water-reference rule disagrees; the preview shows the whole yellow cluster and `cluster=N`.
 - **Bite model is now a 7×5 = 35-block dense full-ROI ensemble**: the entire landing selection box of the current view is tiled with 64×64 blocks (an extra row/column between every prior pair, edge blocks flush with the box boundary), each with an independent model instance (reference, 5-frame history, floating baseline, probability); any block with a sustained bite triggers the hook.
 - **Circular model view restored**, and the LIVE preview adds `MODEL BLOCKS 7x5`: all 35 regions are shown as circular center-disk model views with probability and offset (yellow = active/triggered block).
 - **Vanilla A/D wedge improvements**: radial color/brightness anomaly wedge detection resistant to bright-water reflections; virtual wedge reference calibration; outward-running/progress-drop drift detection with radial re-detection first and sweep fallback; fast-fish angular-velocity feed-forward, adaptive tighter tolerance and early braking.
@@ -150,10 +150,10 @@ After casting, switch between the normal, reverse and facing-player views; the s
   - **ANY block** meeting the bite condition triggers the hook — no longer dependent on the single center block;
   - Each block uses only the center disk over the last 5 frames: grayscale residual, center texture, frame-to-frame motion; no color;
   - Normalized by the current cast's floating baseline;
-  - A connected component (8-neighborhood) of >=3 active blocks sustained for >=0.10 s is a bite; a large cluster of >=5 triggers even when the water-reference rule disagrees, and the preview shows the full yellow cluster;
+  - A connected component (8-neighborhood) of >=5 active blocks sustained for >=0.14 s is a bite; a large cluster of >=8 triggers even when the water-reference rule disagrees, and the preview shows the full yellow cluster;
   - Single-block rules still require complete disappearance:
-    - `prob ≥ 0.55 and tx < 0.84`, or strong collapse `tx < 0.62`;
-    - continuously for ≥ `0.12 s` and at least 2 frames, plus real visual disappearance of the bobber (prevents pressing E before a bite);
+    - Lowered sensitivity: `prob ≥ 0.72 and tx < 0.78`, or strong collapse `prob ≥ 0.52 and tx < 0.56`;
+    - continuously for ≥ `0.14 s` and at least 2 frames, plus real visual disappearance of the bobber (prevents pressing E before a bite);
   - Rule fallbacks prevent missed hooks when the tiny model or water reference disagrees:
     - **sustained colour disappearance** (coloured bobber pixels below 25% of baseline for >=3 consecutive frames) triggers the hook without requiring water-reference agreement;
     - or pre-cast water-reference return + template-correlation drop;
