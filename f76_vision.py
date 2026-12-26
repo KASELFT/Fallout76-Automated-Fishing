@@ -4072,10 +4072,16 @@ class BobberTracker:
         # A real bite must remove the bobber, not merely make the tiny model
         # nervous: require >=2 missing frames + water-reference agreement so
         # E is not pressed before the fish actually pulls the bobber under.
+        # A real bite must visually remove the bobber.  ref_gone alone could
+        # become true while the bobber is still visible (flowing acid water
+        # changes water_diff/color_diff), which caused false hook presses.
+        visually_gone = bool((not present) or self.miss_frames >= 2 or
+                             (not chroma_reliable and corr_low))
         disappeared_ok = bool(
-            ref_gone or
-            ((not present) and self.miss_frames >= 2 and water_ok and
-             (corr_low or (self.baseline >= 8 and color_ok))))
+            visually_gone and
+            (ref_gone or
+             ((not present) and self.miss_frames >= 2 and water_ok and
+              (corr_low or (self.baseline >= 8 and color_ok)))))
         _near_hl = bool((self.last_model_block is not None and
                          0 <= int(self.last_model_block) < len(self.model_blocks) and
                          self.model_blocks[int(self.last_model_block)].get('near_marker')))
@@ -4093,7 +4099,7 @@ class BobberTracker:
         _cbig = 5 if _cmarker else 8
         cluster_ok = bool(model_decision_enabled and self.model_base is not None and
                           _csize >= _cmin and self.disappear_frames >= 2 and
-                          hold_s >= _chold and
+                          hold_s >= _chold and visually_gone and
                           (disappeared_ok or _csize >= _cbig))
         # Otherwise fall back to the rule detector even when the model is
         # loaded: some bobbers/scenes are rejected by the tiny model, and the
