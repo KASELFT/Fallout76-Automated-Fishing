@@ -546,7 +546,17 @@ class Vision:
         # the compact bright gold body as the primary candidate fixes the
         # fish angle / progress alternating between the real fish and water.
         try:
-            gm_body = gm_all & (dist < r * 0.975).astype(np.uint8)
+            # The fish body is much brighter/more saturated gold than the
+            # pale highlighted wedge (which also matches the permissive gold
+            # mask).  Use a strict bright-gold mask so the wedge fan is never
+            # mistaken for the fish when the wedge turns pale on bright water.
+            _bch = roi[:, :, 0].astype(np.int16)
+            _gch = roi[:, :, 1].astype(np.int16)
+            _rch = roi[:, :, 2].astype(np.int16)
+            _fish_gold = ((_rch > 215) & (_gch > 185) &
+                          ((_rch - _bch) > 75) & ((_gch - _bch) > 45))
+            gm_body = (_fish_gold.astype(np.uint8) &
+                       (dist < r * 0.975).astype(np.uint8))
             _kb = max(3, int(round(r * 0.02)) | 1)
             op_body = cv2.morphologyEx(
                 gm_body, cv2.MORPH_OPEN,
@@ -909,9 +919,13 @@ class Vision:
             # tint to a pale highlight; red runs then come from background
             # water.  Track smoothly and reject impossible angle jumps.
             near = []
+            # Real A/D wedge rotation is gradual; the longer since the last
+            # confirmed angle, the more movement is allowed, but a sudden
+            # 40-100 degree jump to red water is always rejected.
+            _max_jump = min(55.0, 16.0 + 90.0 * max(0.0, float(hint_age)))
             for sc, ln, cen in cands:
                 dist = abs(((cen - float(hint) + 180.0) % 360.0) - 180.0)
-                if dist <= 55.0 and sc >= 0.55:
+                if dist <= _max_jump and sc >= 0.55:
                     near.append((sc, ln, cen))
             if near:
                 chosen = max(near, key=lambda t: t[0])
