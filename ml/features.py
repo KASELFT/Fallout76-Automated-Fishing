@@ -180,6 +180,66 @@ def features_from_gray_sequence(r_patch, hist_patches, base):
     return feat
 
 
+def cache_centered_patch(patch):
+    """Precompute the mean-centered blurred center-disk gray vector.
+
+    Used by the multi-block ensemble so each frame only computes per-patch
+    statistics once; the 5-frame history reuses cached vectors instead of
+    re-running Gaussian blur / Sobel / Laplacian on old frames.
+    """
+    g, disk = _center_disk(patch)
+    return (g[disk] - float(g[disk].mean())).astype(np.float32)
+
+
+def features_from_cache(stats_seq, centered_seq, base):
+    """Same feature vector as features_from_gray_sequence, using cached data."""
+    stats_in = list(stats_seq)
+    cent_in = list(centered_seq)
+    if not stats_in:
+        raise ValueError('empty history')
+    while len(stats_in) < HISTORY:
+        stats_in.insert(0, stats_in[0])
+        cent_in.insert(0, cent_in[0])
+    stats = stats_in[-HISTORY:]
+    cent = cent_in[-HISTORY:]
+    base_wd, base_corr, base_peak = [float(v) for v in base[:3]]
+    base_wd = max(0.5, base_wd)
+    base_peak = max(0.5, base_peak)
+    base_lap = max(0.25, float(base[3]) if len(base) > 3 else 1.0)
+    base_grad = max(0.25, float(base[4]) if len(base) > 4 else 1.0)
+    base_std = max(0.25, float(base[5]) if len(base) > 5 else 1.0)
+    base_mean = float(base[6]) if len(base) > 6 else 128.0
+
+    wd_r = [min(3.0, max(0.0, st[0] / base_wd)) for st in stats]
+    corr_d = [max(-1.0, min(1.0, st[1] - base_corr)) for st in stats]
+    peak_r = [min(3.0, max(0.0, st[2] / base_peak)) for st in stats]
+    lap_r = [min(3.0, max(0.0, st[4] / base_lap)) for st in stats]
+    grad_r = [min(3.0, max(0.0, st[5] / base_grad)) for st in stats]
+    std_r = [min(3.0, max(0.0, st[6] / base_std)) for st in stats]
+    mean_d = [min(3.0, max(-3.0, (st[7] - base_mean) / max(4.0, base_std)))
+              for st in stats]
+
+    motions = []
+    for k in range(1, HISTORY):
+        m = float(np.abs(cent[k] - cent[k - 1]).mean()) / max(4.0, base_std)
+        motions.append(min(3.0, m))
+
+    last = HISTORY - 1
+    min_r = min(wd_r[last], peak_r[last])
+    trend = wd_r[last] - wd_r[last - 1]
+    tex_now = (lap_r[last] + grad_r[last] + std_r[last]) / 3.0
+    tex_min = min((lap_r[k] + grad_r[k] + std_r[k]) / 3.0
+                  for k in range(HISTORY))
+    mot_max = max(motions)
+    mot_trend = motions[-1] - motions[0]
+    return np.array(
+        wd_r + corr_d + peak_r +
+        lap_r + grad_r + std_r + mean_d +
+        motions +
+        [min_r, trend, tex_now, tex_min, mot_max, mot_trend],
+        dtype=np.float32)
+
+
 def _rain_overlay(img, rng, prob=0.5):
     out = img.copy()
     if rng.random() > prob:

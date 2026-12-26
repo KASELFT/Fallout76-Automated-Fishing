@@ -1127,7 +1127,9 @@ class BobberTracker:
             return False
         try:
             from ml.features import (extract_patches, features_from_gray_sequence,
-                                     patch_stats, FEATURE_DIM, PATCH_SIZE, HISTORY)
+                                     patch_stats, cache_centered_patch,
+                                     features_from_cache,
+                                     FEATURE_DIM, PATCH_SIZE, HISTORY)
             z = np.load(path)
             if int(z['feature_dim']) != FEATURE_DIM:
                 print('咬钩模型特征维度不匹配: %s != %s' % (int(z['feature_dim']), FEATURE_DIM))
@@ -1144,6 +1146,8 @@ class BobberTracker:
                 'history': int(z['history']) if 'history' in z else HISTORY,
                 'extract_patches': extract_patches,
                 'features_seq': features_from_gray_sequence,
+                'features_cache': features_from_cache,
+                'cache_centered': cache_centered_patch,
                 'patch_stats': patch_stats,
                 'path': path,
             }
@@ -3532,7 +3536,8 @@ class BobberTracker:
                 if (not self.model_blocks or
                         getattr(self, '_model_blocks_roi', None) != _roi_now):
                     # Tile the ENTIRE active landing ROI (per view) with a
-                    # 4x3 = 12 block grid of 64x64 patches.  Columns/rows are
+                    # 7x5 = 35 block grid of 64x64 patches (dense coverage:
+                    # an extra view between every pair of rows/columns).  Columns/rows are
                     # spaced so the patches fully cover the ROI rectangle
                     # (step <= 64 px, edge patches flush with ROI edges).
                     _sh0, _sw0 = small.shape[:2]
@@ -3542,7 +3547,7 @@ class BobberTracker:
                     _ry1 = min(float(_sh0), float(self.roi[3]) * _sh0)
                     _bw = max(1.0, _rx1 - _rx0)
                     _bh = max(1.0, _ry1 - _ry0)
-                    _cols, _rows = 4, 3
+                    _cols, _rows = 7, 5
                     _half = bm['patch_size'] / 2.0
                     _xlo = _rx0 + min(_half, _bw / 2.0)
                     _xhi = _rx1 - min(_half, _bw / 2.0)
@@ -3562,7 +3567,8 @@ class BobberTracker:
                         {'idx': _i, 'cx': _cx, 'cy': _cy,
                          'dx': _cx - self.locked[0],
                          'dy': _cy - self.locked[1],
-                         'hist': [], 'base': None, 'base_samples': [],
+                         'hist': [], 'stats_hist': [], 'centered_hist': [],
+                         'base': None, 'base_samples': [],
                          'ref': None, 'patch': None, 'stats': None,
                          'prob': None, 'tex': None, 'wd': None, 'peak': None,
                          'active': False, 'since': None, 'frames': 0,
@@ -3590,6 +3596,14 @@ class BobberTracker:
                         _blk['hist'] = _blk['hist'][-bm['history']:]
                     st = bm['patch_stats'](rp, cp)
                     _blk['stats'] = st
+                    _blk['stats_hist'].append(st)
+                    if len(_blk['stats_hist']) > bm['history']:
+                        _blk['stats_hist'] = _blk['stats_hist'][-bm['history']:]
+                    if 'cache_centered' in bm:
+                        _cs = bm['cache_centered'](cp)
+                        _blk['centered_hist'].append(_cs)
+                        if len(_blk['centered_hist']) > bm['history']:
+                            _blk['centered_hist'] = _blk['centered_hist'][-bm['history']:]
                     if _blk['base'] is None:
                         _blk['base_samples'].append(
                             (st[0], st[1], st[2], st[4], st[5], st[6], st[7]))
@@ -3605,7 +3619,12 @@ class BobberTracker:
                     _gclose = False
                     if _blk['base'] is not None:
                         _base = _blk['base']
-                        feat = bm['features_seq'](rp, _blk['hist'], _base)
+                        if ('features_cache' in bm and
+                                _blk.get('centered_hist')):
+                            feat = bm['features_cache'](
+                                _blk['stats_hist'], _blk['centered_hist'], _base)
+                        else:
+                            feat = bm['features_seq'](rp, _blk['hist'], _base)
                         x = (feat - bm['mean']) / bm['std']
                         z1 = x @ bm['W1'] + bm['b1']
                         a1 = np.maximum(0.0, z1)

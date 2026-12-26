@@ -670,12 +670,12 @@ def _draw_model_view(bobber, state, now, frame_no):
 
 
 def _draw_model_blocks_row(bobber, canvas, y0=390):
-    """Draw all block-model visions (4x3 = 12 full-ROI regions, circular)."""
+    """Draw all block-model visions (7x5 = 35 full-ROI regions, circular)."""
     blocks = getattr(bobber, 'last_model_blocks', None) or []
-    _n = len(blocks) if blocks else 12
+    _n = len(blocks) if blocks else 35
     cv2.putText(canvas,
-                'MODEL BLOCKS 4x3 = %d regions - full landing ROI coverage (yellow=active/bite, green=normal)' % _n,
-                (16, y0 + 18), cv2.FONT_HERSHEY_SIMPLEX, 0.50,
+                'MODEL BLOCKS 7x5 = %d regions - dense full landing ROI coverage (yellow=active/bite, green=normal)' % _n,
+                (14, y0 + 18), cv2.FONT_HERSHEY_SIMPLEX, 0.46,
                 (0, 255, 255), 1, cv2.LINE_AA)
     if not blocks:
         cv2.putText(canvas, 'waiting for block models...', (20, y0 + 60),
@@ -684,15 +684,15 @@ def _draw_model_blocks_row(bobber, canvas, y0=390):
         return
     yy, xx = np.ogrid[:64, :64]
     disk = ((xx - 32) ** 2 + (yy - 32) ** 2) <= (26 ** 2)
-    cols = 6
-    cell = 174
-    sz = 92
-    row_h = 128
-    for k, b in enumerate(blocks[:12]):
+    cols = 7
+    cell = 150
+    sz = 64
+    row_h = 88
+    for k, b in enumerate(blocks[:35]):
         col = k % cols
         row = k // cols
         x = 14 + col * cell
-        y = y0 + 28 + row * row_h
+        y = y0 + 26 + row * row_h
         p = b.get('patch')
         if p is not None:
             g = cv2.cvtColor(p, cv2.COLOR_BGR2GRAY)
@@ -711,13 +711,8 @@ def _draw_model_blocks_row(bobber, canvas, y0=390):
         txt = '#%d %s' % (
             int(b.get('idx', k)) + 1,
             ('%.2f' % pr) if pr is not None else '--')
-        cv2.putText(canvas, txt, (x + 2, y + sz + 17),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.44, col_c, 1, cv2.LINE_AA)
-        cv2.putText(canvas, 'dx%+d dy%+d' % (int(b.get('dx', 0)),
-                                             int(b.get('dy', 0))),
-                    (x + 2, y + sz + 32),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.34, (170, 170, 170), 1,
-                    cv2.LINE_AA)
+        cv2.putText(canvas, txt, (x + 1, y + sz + 14),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.32, col_c, 1, cv2.LINE_AA)
 
 
 def _dial_ring_coverage(frame, cx, cy, r, n=90):
@@ -756,7 +751,7 @@ def _draw_live_preview(frame, state, prompts, dial, fish, ball, binfo,
                        bobber, bait_name, now, frame_no, play_mode=None,
                        vanilla_sector=None, fast_rect=None):
     """Compact always-on live preview: recognition overlay + model view."""
-    W, H = 1080, 690
+    W, H = 1080, 870
     canvas = np.full((H, W, 3), 16, dtype=np.uint8)
     lx, ly, lw, lh = 10, 10, 640, 360
     sh, sw = frame.shape[:2]
@@ -1130,7 +1125,7 @@ class LivePreview:
                 cw, ch, cx, cy = get_client_geometry(self.game_hwnd)
             except Exception:
                 cw = ch = cx = cy = 0
-        aspect = (1080.0 / 1188.0) if snap else (1080.0 / 690.0)
+        aspect = (1080.0 / 1188.0) if snap else (1080.0 / 870.0)
         max_inner_w = 900 if snap else 1080
         if cw > 0 and ch > 0 and (sw - (cx + cw) >= 720 or cx >= 720):
             right = sw - (cx + cw)
@@ -1165,11 +1160,11 @@ class LivePreview:
                 x = max(0, cx + cw - outer_w - 12)
                 y = max(0, cy + 12)
             return x, y, outer_w, outer_h
-        aspect = 1080.0 / 690.0
-        max_inner_h = 690
+        aspect = 1080.0 / 870.0
+        max_inner_h = 870
         max_inner_w = 1080
         if cw > 0 and ch > 0:
-            max_inner_h = min(max_inner_h, max(140, int(ch * 0.36)))
+            max_inner_h = min(max_inner_h, max(140, int(ch * 0.55)))
             max_inner_w = min(max_inner_w, max(220, int(cw * 0.38)))
         else:
             max_inner_w = 1080 if sw >= 2560 else (800 if sw >= 1920 else 560)
