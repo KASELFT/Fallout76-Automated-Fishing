@@ -3523,6 +3523,7 @@ class BobberTracker:
         tex_avg = None
         self._mb_active = False
         self._mb_cluster_size = 0
+        self._mb_cluster_marker = False
         self._mb_strong = False
         self._mb_gray = False
         self._mb_prob = None
@@ -3580,7 +3581,7 @@ class BobberTracker:
                          'ref': None, 'patch': None, 'stats': None,
                          'prob': None, 'tex': None, 'wd': None, 'peak': None,
                          'active': False, 'since': None, 'frames': 0,
-                         'hold': 0.0, 'gray': False}
+                         'hold': 0.0, 'gray': False, 'near_marker': False}
                         for _i, (_cx, _cy) in enumerate(_offs)
                     ]
                     self._model_blocks_roi = _roi_now
@@ -3660,22 +3661,33 @@ class BobberTracker:
                     _blk['wd'] = _wd
                     _blk['peak'] = _pk
                     _blk['gray'] = _gclose
-                    # Sensitivity lowered: require a clearly higher bite
-                    # probability and a deeper texture collapse before a
-                    # block lights yellow.  A large cluster still triggers on
-                    # a real bite (prob ~1.0, tex very low).
-                    _b_act = bool(
-                        (_p is not None and _tex is not None and
-                         _p >= 0.72 and _tex < 0.78) or
-                        (_p is not None and _tex is not None and
-                         _p >= 0.52 and _tex < 0.56))
+                    # Automatic sensitivity: blocks around the locked marker
+                    # point use easier thresholds ("那一小片更敏感"), while
+                    # the rest of the ROI stays conservative to avoid false
+                    # yellow noise.
+                    _near_marker = bool(
+                        abs(_cx - self.locked[0]) <= 22.0 and
+                        abs(_cy - self.locked[1]) <= 22.0)
+                    _blk['near_marker'] = _near_marker
+                    if _near_marker:
+                        _b_act = bool(
+                            (_p is not None and _tex is not None and
+                             _p >= 0.48 and _tex < 0.88) or
+                            (_p is not None and _tex is not None and
+                             _p >= 0.28 and _tex < 0.66))
+                    else:
+                        _b_act = bool(
+                            (_p is not None and _tex is not None and
+                             _p >= 0.72 and _tex < 0.78) or
+                            (_p is not None and _tex is not None and
+                             _p >= 0.52 and _tex < 0.56))
                     _blk['active'] = _b_act
                     _blocks_snapshot.append({
                         'idx': _blk['idx'], 'dx': _blk['dx'], 'dy': _blk['dy'],
                         'ref': rp, 'patch': cp, 'prob': _p, 'tex': _tex,
                         'active': _b_act, 'frames': _blk['frames'],
                         'hold': _blk['hold'] if _b_act else 0.0,
-                        'gray': _gclose,
+                        'gray': _gclose, 'near_marker': _near_marker,
                     })
                     if _b_act:
                         if _blk['since'] is None:
@@ -3748,8 +3760,12 @@ class BobberTracker:
                     if len(_comp) > len(_cluster):
                         _cluster = _comp
                 self._mb_cluster_size = len(_cluster)
+                self._mb_cluster_marker = bool(
+                    any(self.model_blocks[_ci3].get('near_marker')
+                        for _ci3 in _cluster))
                 self.last_model_cluster = _cluster
                 self.last_model_cluster_size = len(_cluster)
+                self.last_model_cluster_marker = self._mb_cluster_marker
                 for _snap in _blocks_snapshot:
                     _snap['active_raw'] = bool(_snap.get('active'))
                     # Show the whole associated yellow cluster in the preview.
@@ -3945,19 +3961,25 @@ class BobberTracker:
             ref_gone or
             ((not present) and self.miss_frames >= 2 and water_ok and
              (corr_low or (self.baseline >= 8 and color_ok))))
+        _near_hl = bool((self.last_model_block is not None and
+                         0 <= int(self.last_model_block) < len(self.model_blocks) and
+                         self.model_blocks[int(self.last_model_block)].get('near_marker')))
         model_ok = bool(model_decision_enabled and self.model_base is not None and
-                        self.disappear_frames >= 2 and hold_s >= 0.14 and
+                        self.disappear_frames >= 2 and
+                        hold_s >= (0.12 if _near_hl else 0.14) and
                         disappeared_ok)
-        # Associated-cluster bite rule: a large connected group (>=3 blocks)
-        # of active yellow regions, sustained for >=0.10 s, is itself a bite
-        # (the user-visible large yellow patch).  Larger clusters (>=5) can
-        # trigger even when the colour/water rule disagrees, which keeps
-        # reverse/facing/V-switched views reliable.
+        # Associated-cluster bite rule: the marker region is automatically
+        # more sensitive (cluster >=3 / 0.12 s), while clusters elsewhere
+        # still need >=5 blocks / 0.14 s.
         _csize = int(getattr(self, '_mb_cluster_size', 0))
+        _cmarker = bool(getattr(self, '_mb_cluster_marker', False))
+        _cmin = 3 if _cmarker else 5
+        _chold = 0.12 if _cmarker else 0.14
+        _cbig = 5 if _cmarker else 8
         cluster_ok = bool(model_decision_enabled and self.model_base is not None and
-                          _csize >= 5 and self.disappear_frames >= 2 and
-                          hold_s >= 0.14 and
-                          (disappeared_ok or _csize >= 8))
+                          _csize >= _cmin and self.disappear_frames >= 2 and
+                          hold_s >= _chold and
+                          (disappeared_ok or _csize >= _cbig))
         # Otherwise fall back to the rule detector even when the model is
         # loaded: some bobbers/scenes are rejected by the tiny model, and the
         # rule path is what catches those real bites.
@@ -3972,6 +3994,7 @@ class BobberTracker:
                 'color_diff': color_diff, 'prob': prob,
                 'model_hit': model_ok, 'model_cluster': cluster_ok,
                 'cluster_size': _csize,
+                'cluster_marker': _cmarker,
                 'hold': hold_s, 'tex_avg': tex_avg,
                 'wd_ratio': wd_ratio, 'peak_ratio': peak_ratio,
                 'x': self.locked[0] / self.lock_scale, 'y': self.locked[1] / self.lock_scale}
