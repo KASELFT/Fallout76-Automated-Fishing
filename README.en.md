@@ -120,8 +120,9 @@ After casting, switch between the normal, reverse and facing-player views; the s
   - Normalized by the current cast's floating baseline;
   - A bite requires the center to stay completely disappeared:
     - `prob ≥ 0.55 and tx < 0.84`, or strong collapse `tx < 0.62`;
-    - continuously for ≥ `0.20 s` and at least 3 frames;
-  - Short dips, small waves, and fake-bite bobbing do not trigger; falls back to rules when missing or `--no-bite-model`.
+    - continuously for ≥ `0.12 s` and at least 2 frames, plus real visual disappearance of the bobber (prevents pressing E before a bite);
+  - A rule fallback also checks pre-cast water-reference return + template-correlation drop, so bright/neutral bobbers (e.g. Quantum Cola) still hook when the tiny model does not fire; when the model is missing or `--no-bite-model`, the same rules apply;
+  - Short dips, small waves, and fake-bite bobbing do not trigger.
   - Trained on dark/golden true/fake bite videos with 5× oversampling and 300 epochs.
 - **Vanilla minigame A/D wedge control**: detects the red wedge (when BetterFishing is absent), computes the shortest signed fish-vs-wedge angular error, holds/releases A/D with angular-velocity-based early release, and releases keys on pause/end/focus-loss/exit.
 - **Closed-loop pointer tracking** in the minigame (OCR catch logging uses multi-pass Windows OCR plus a built-in 52-name official fish/newt list):
@@ -378,6 +379,7 @@ Fallout76AutoFish/
 ├─ autofish.py              # Main app: state machine, hotkeys, input control, self-test
 ├─ f76_vision.py            # Vision: prompts, bait names/out-of-bait message, dial, fish, pointer ball, bobber tracker
 ├─ f76win.py                # Win32 foreground screen BitBlt capture (no redraw/flicker) and SendInput
+├─ f76_io.py                # Unicode-safe image/video IO (Chinese path support)
 ├─ templates/               # UI templates: prompts, 3 bait names, out-of-bait message
 ├─ ml/                      # Grayscale bite model: features/training/collection scripts + included weights
 ├─ docs/
@@ -400,12 +402,21 @@ Fallout76AutoFish/
 - **Bobber / bite**
   - `--bobber-roi auto` learns the view and selects the normal landing band automatically.
   - When changing spots/views, the pre-cast water reference difference finds the bobber automatically; no manual coordinates needed.
-  - Bite detection uses only the center disk over 5 consecutive grayscale frames and requires complete disappearance for at least 0.20 s.
+  - Bite detection requires the bobber to visibly disappear (>=2 frames for >=0.12 s) and also falls back to a rule path using water-reference return + template-correlation drop, so bright/neutral bobbers (e.g. Quantum Cola) still hook automatically even if the tiny model does not fire; the disappearance guard prevents pressing E before a real bite.
   - Use `--record-model-view` and `--record-log` to inspect the exact model input and per-frame indices.
 - **Bait**
   - Standard mode stops when it detects `此鱼饵数量不足。`.
   - Auto mode follows `--bait-order`: single bait like `common` checks the current bait and auto-switches to common, stopping when it runs out;
     combo like `common,improved` auto-switches into the combo, rotates after exhaustion, and stops only when all are exhausted.
+- **High resolution / fullscreen (including 3840×2160)**
+  - Prompt, bait-name and out-of-bait message detection automatically downscales 4K frames to 1080p for matching, cutting per-frame cost so the hook key is pressed in time.
+  - `--ui-scale 0.9~1.1` remains available for HUD scale tweaks.
+- **Star / atom tag translation mods**
+  - Bait matching checks both the full label and the first two distinctive characters (普通 / 改良 / 卓越), tolerating extra star/atom tag symbols.
+  - If three D presses (one full bait cycle) still do not confirm the target name, auto-switching stops and fishing continues with the current bait instead of looping forever.
+- **Chinese folder paths**
+  - Templates, screenshots, snapshots, video recording and OCR all use Unicode-safe IO, so the project/portable folder may live under a Chinese path.
+  - The portable `run.bat` sets `PYTHONUTF8=1`.
 - **Minigame pointer**
   - If tracking deviates, inspect the automatic `local_artifacts/trace/<timestamp>/` JSONL and matching dial screenshots;
   - Keep `--pointer-gain 0.55` as baseline; overly large gains can still introduce jitter at high rate.

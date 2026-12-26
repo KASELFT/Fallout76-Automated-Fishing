@@ -23,6 +23,8 @@ from collections import Counter
 import cv2
 import numpy as np
 
+from f76_io import imwrite
+
 if getattr(sys, 'frozen', False):
     BASE_DIR = os.path.dirname(os.path.abspath(sys.executable))
     RES_DIR = getattr(sys, '_MEIPASS', BASE_DIR)
@@ -307,7 +309,7 @@ def _ocr_candidates(crop, work_dir):
     for i, (_tag, img) in enumerate(variants):
         p = os.path.join(work_dir, '_ocr_variant_%d.png' % i)
         try:
-            cv2.imwrite(p, img)
+            imwrite(p, img)
             raw = windows_ocr(p)
             c = clean_fish_name(raw)
             if c:

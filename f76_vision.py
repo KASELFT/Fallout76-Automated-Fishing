@@ -23,10 +23,28 @@ import sys
 import cv2
 import numpy as np
 
+from f76_io import imread, imwrite
+
 if getattr(sys, 'frozen', False):
     _RES_DIR = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(sys.executable)))
 else:
     _RES_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def _ui_downscale(frame, scales, max_h=1080):
+    """Downscale very high resolutions (e.g. 4K) for cheap HUD matching.
+
+    Templates are authored for 1440p; the passed scale list already includes
+    frame_h/1440, so after downscaling by s every scale is multiplied by s.
+    Returns (frame, scales, s).
+    """
+    h, w = frame.shape[:2]
+    if h <= 1440:
+        return frame, list(scales), 1.0
+    s = float(max_h) / float(h)
+    nw = max(1, int(round(w * s)))
+    fr = cv2.resize(frame, (nw, int(max_h)), interpolation=cv2.INTER_AREA)
+    return fr, [float(sc) * s for sc in scales], s
 
 
 def _text_mask(img_bgr):
@@ -56,7 +74,7 @@ class Vision:
         self.templates = {}
         for kind, fname in (('cast', 'prompt_cast.png'), ('reel', 'prompt_reel.png')):
             p = os.path.join(template_dir, fname)
-            img = cv2.imread(p, cv2.IMREAD_COLOR)
+            img = imread(p, cv2.IMREAD_COLOR)
             if img is None:
                 raise FileNotFoundError(p)
             self.templates[kind] = img
@@ -65,10 +83,10 @@ class Vision:
         self.bait_templates = {}
         for name in ('common', 'improved', 'superb'):
             p = os.path.join(template_dir, 'bait_%s.png' % name)
-            img = cv2.imread(p, cv2.IMREAD_COLOR)
+            img = imread(p, cv2.IMREAD_COLOR)
             if img is not None:
                 self.bait_templates[name] = img
-        self.msg_no_bait = cv2.imread(os.path.join(template_dir, 'msg_no_bait.png'), cv2.IMREAD_COLOR)
+        self.msg_no_bait = imread(os.path.join(template_dir, 'msg_no_bait.png'), cv2.IMREAD_COLOR)
         self._bait_mask_cache = {}
         self._msg_mask_cache = {}
 
@@ -105,8 +123,16 @@ class Vision:
         return best
 
     def detect_prompts(self, frame, scales):
-        cs, cl, csc = self.match_prompt(frame, 'cast', scales)
-        rs, rl, rsc = self.match_prompt(frame, 'reel', scales)
+        # 4K/fullscreen: downscale the whole frame before template matching;
+        # this keeps the BOBBERING/bite loop fast enough to hook fish in time.
+        fr, scs, s = _ui_downscale(frame, scales)
+        cs, cl, csc = self.match_prompt(fr, 'cast', scs)
+        rs, rl, rsc = self.match_prompt(fr, 'reel', scs)
+        if s != 1.0:
+            cl = (int(round(cl[0] / s)), int(round(cl[1] / s)))
+            rl = (int(round(rl[0] / s)), int(round(rl[1] / s)))
+            csc = csc / s
+            rsc = rsc / s
         return {
             'cast': cs >= self.PROMPT_THRESHOLD,
             'reel': rs >= self.PROMPT_THRESHOLD,
@@ -303,35 +329,50 @@ class Vision:
         """
         if not self.bait_templates:
             return {'name': None, 'score': 0.0, 'scores': {}, 'loc': (0, 0)}
-        h, w = frame.shape[:2]
+        fr, scs, s = _ui_downscale(frame, scales)
+        h, w = fr.shape[:2]
         y0 = int(h * 0.86)
-        roi = frame[y0:h, :, :]
+        roi = fr[y0:h, :, :]
         gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
         fm = (gray > 85).astype(np.float32)  # captures both bright and dim/disabled text
         best_name = None; best_score = -1.0; best_loc = (0, 0)
         scores = {}
         for name, tmpl in self.bait_templates.items():
+            # Match both the full label and only the first two distinctive
+            # characters (普通/改良/卓越).  Translation/tag mods that add star
+            # or atom symbols around/inside the label still match the prefix.
+            variants = [('full', tmpl)]
+            cut = max(8, int(tmpl.shape[1] * 0.55))
+            variants.append(('prefix', tmpl[:, :cut]))
             nm = -1.0; nl = (0, 0)
-            for sc in scales:
-                key = (name, round(sc, 3))
-                if key not in self._bait_mask_cache:
-                    self._bait_mask_cache[key] = self._bait_template_mask(tmpl, sc)
-                tm = self._bait_mask_cache[key]
-                th, tw = tm.shape[:2]
-                if th > fm.shape[0] or tw > fm.shape[1]:
-                    continue
-                res = cv2.matchTemplate(fm, tm, cv2.TM_CCORR_NORMED)
-                _, mx, _, loc = cv2.minMaxLoc(res)
-                if mx > nm:
-                    nm = float(mx); nl = (int(loc[0]), int(loc[1] + y0))
+            for vtag, vt in variants:
+                for sc in scs:
+                    key = (name, vtag, round(sc, 3))
+                    if key not in self._bait_mask_cache:
+                        self._bait_mask_cache[key] = \
+                            self._bait_template_mask(vt, sc)
+                    tm = self._bait_mask_cache[key]
+                    th, tw = tm.shape[:2]
+                    if th > fm.shape[0] or tw > fm.shape[1]:
+                        continue
+                    res = cv2.matchTemplate(fm, tm, cv2.TM_CCORR_NORMED)
+                    _, mx, _, loc = cv2.minMaxLoc(res)
+                    if mx > nm:
+                        nm = float(mx)
+                        nl = (int(loc[0]), int(loc[1] + y0))
             scores[name] = nm
             if nm > best_score:
                 best_score = nm; best_name = name; best_loc = nl
+        if s != 1.0 and best_loc:
+            best_loc = (int(round(best_loc[0] / s)),
+                        int(round(best_loc[1] / s)))
         # Distinguish from other names: require decent score and margin.
         ordered = sorted(scores.values(), reverse=True)
-        if len(ordered) >= 2 and (ordered[0] < 0.78 or ordered[0] - ordered[1] < 0.04):
-            return {'name': None, 'score': ordered[0], 'scores': scores, 'loc': best_loc}
-        return {'name': best_name, 'score': best_score, 'scores': scores, 'loc': best_loc}
+        if len(ordered) >= 2 and (ordered[0] < 0.72 or ordered[0] - ordered[1] < 0.03):
+            return {'name': None, 'score': ordered[0], 'scores': scores,
+                    'loc': best_loc}
+        return {'name': best_name, 'score': best_score, 'scores': scores,
+                'loc': best_loc}
 
     @staticmethod
     def _yellow_text_mask(img, scale=1.0):
@@ -344,9 +385,10 @@ class Vision:
         """Detect the yellow '此鱼饵数量不足。' message in the upper part of the screen."""
         if self.msg_no_bait is None:
             return False, 0.0, (0, 0)
-        h, w = frame.shape[:2]
+        fr, _sc, s = _ui_downscale(frame, scales)
+        h, w = fr.shape[:2]
         y1 = int(h * 0.58)
-        roi = frame[0:y1, :, :]
+        roi = fr[0:y1, :, :]
         fm = self._yellow_text_mask(roi, 1.0)
         base = h / 1440.0
         msg_scales = [base * f for f in (0.80, 0.85, 0.90, 0.95, 1.0, 1.05, 1.10, 1.15, 1.20)]
@@ -363,7 +405,10 @@ class Vision:
             _, mx, _, loc = cv2.minMaxLoc(res)
             if mx > best[0]:
                 best = (float(mx), (int(loc[0]), int(loc[1])))
-        return best[0] >= threshold, best[0], best[1]
+        loc = best[1]
+        if s != 1.0:
+            loc = (int(round(loc[0] / s)), int(round(loc[1] / s)))
+        return best[0] >= threshold, best[0], loc
 
     # ---------------- dial / fish detection ----------------
     def detect_dial(self, frame):
@@ -815,7 +860,7 @@ class BobberTracker:
         if os.path.isdir(tpl_dir):
             for fn in sorted(os.listdir(tpl_dir)):
                 if fn.startswith('bobber_tpl_') and fn.endswith('.png'):
-                    im = cv2.imread(os.path.join(tpl_dir, fn), cv2.IMREAD_GRAYSCALE)
+                    im = imread(os.path.join(tpl_dir, fn), cv2.IMREAD_GRAYSCALE)
                     if im is not None and im.size > 0:
                         self.bobber_templates.append(im)
         self.reset()
@@ -1173,6 +1218,8 @@ class BobberTracker:
         self.stable_spot_info = None
         self.baseline_water_diff = None
         self.baseline_color_diff = None
+        self.recent_water_diff = []
+        self.recent_color_diff = []
         self.miss_water = []
         self.miss_color = []
         self.miss_probs = []
@@ -2571,6 +2618,63 @@ class BobberTracker:
 
         if self.baseline is None:
             self.baseline = float(max(color_count, 1))
+        # Independent recent water/colour reference differences (updated on
+        # EVERY frame, regardless of colour presence).  This catches a real
+        # bite even on bright/neutral bobbers where chroma presence never
+        # drops, while a still-visible bobber keeps water_diff high and can
+        # never be mistaken for a bite.
+        if water_diff is not None:
+            self.recent_water_diff.append(float(water_diff))
+            self.recent_water_diff = self.recent_water_diff[-3:]
+        else:
+            self.recent_water_diff = []
+        if color_diff is not None:
+            self.recent_color_diff.append(float(color_diff))
+            self.recent_color_diff = self.recent_color_diff[-3:]
+        else:
+            self.recent_color_diff = []
+        # Learn the floating-bobber water/colour baselines even when the
+        # bobber is neutral-coloured (e.g. a glowing white/cyan Quantum Cola
+        # bobber has low chroma and may never satisfy the colour presence rule).
+        if (not self.triggered and water_diff is not None and
+                (self.baseline_water_diff is None or
+                 (now - self.lock_time <= 1.2 and self.seen_frames < 5))):
+            if self.baseline_water_diff is None:
+                self.baseline_water_diff = float(water_diff)
+            else:
+                self.baseline_water_diff = (0.9 * self.baseline_water_diff +
+                                            0.1 * float(water_diff))
+        if (not self.triggered and color_diff is not None and
+                (self.baseline_color_diff is None or
+                 (now - self.lock_time <= 1.2 and self.seen_frames < 5))):
+            if self.baseline_color_diff is None:
+                self.baseline_color_diff = float(color_diff)
+            else:
+                self.baseline_color_diff = (0.9 * self.baseline_color_diff +
+                                            0.1 * float(color_diff))
+        # Has the patch returned to the pre-cast water reference?  Requires
+        # two consecutive frames agreeing on both grayscale and LAB change.
+        has_water_ref = self.water_ref is not None
+        wd_ok = True
+        if has_water_ref:
+            if self.baseline_water_diff is None:
+                wd_ok = False
+            elif len(self.recent_water_diff) >= 2:
+                avg_wd2 = (self.recent_water_diff[-1] +
+                           self.recent_water_diff[-2]) * 0.5
+                wd_ok = bool(avg_wd2 < self.baseline_water_diff * 0.62)
+            else:
+                wd_ok = False
+        cd_ok = True
+        if (has_water_ref and self.baseline_color_diff is not None and
+                self.baseline_color_diff > 1.0):
+            if len(self.recent_color_diff) >= 2:
+                avg_cd2 = (self.recent_color_diff[-1] +
+                           self.recent_color_diff[-2]) * 0.5
+                cd_ok = bool(avg_cd2 < self.baseline_color_diff * 0.60)
+            else:
+                cd_ok = False
+        ref_gone = bool(has_water_ref and wd_ok and cd_ok)
         present = color_count >= max(4, self.baseline * 0.32)
         if present:
             self.seen_frames += 1
@@ -2584,13 +2688,14 @@ class BobberTracker:
             if water_diff is not None:
                 if self.baseline_water_diff is None:
                     self.baseline_water_diff = water_diff
-                else:
+                elif water_diff >= self.baseline_water_diff * 0.72:
+                    # Don't let the baseline chase a real disappearance.
                     self.baseline_water_diff = (0.9 * self.baseline_water_diff +
                                                 0.1 * water_diff)
             if color_diff is not None:
                 if self.baseline_color_diff is None:
                     self.baseline_color_diff = color_diff
-                else:
+                elif color_diff >= self.baseline_color_diff * 0.72:
                     self.baseline_color_diff = (0.9 * self.baseline_color_diff +
                                                 0.1 * color_diff)
             # slow template adaptation to ambient light drift
@@ -2609,26 +2714,26 @@ class BobberTracker:
             self.miss_color = self.miss_color[-2:]
             self.miss_probs.append(prob)
             self.miss_probs = self.miss_probs[-2:]
-        water_ok = True
-        if self.water_ref is not None and self.baseline_water_diff is not None:
-            if (len(self.miss_water) >= 2 and self.miss_water[-1] is not None
-                    and self.miss_water[-2] is not None):
-                avg_wd = (self.miss_water[-1] + self.miss_water[-2]) * 0.5
-                water_ok = bool(avg_wd < self.baseline_water_diff * 0.62)
-            else:
-                water_ok = False
-            if self.baseline_color_diff is not None and self.baseline_color_diff > 1.0:
-                if (len(self.miss_color) >= 2 and self.miss_color[-1] is not None
-                        and self.miss_color[-2] is not None):
-                    avg_cd = (self.miss_color[-1] + self.miss_color[-2]) * 0.5
-                    water_ok = bool(water_ok and avg_cd < self.baseline_color_diff * 0.60)
+        water_ok = bool(wd_ok and cd_ok) if has_water_ref else True
         color_ok = False
         if len(self.miss_counts) >= 2:
             color_ok = ((self.miss_counts[-1] + self.miss_counts[-2]) * 0.5
                         < self.baseline * 0.25)
-        base_ok = bool(self.seen_frames >= 5 and self.miss_frames >= 2 and
-                       self.baseline >= 8 and water_ok and color_ok)
-        rule_ok = bool(base_ok and corr_low)
+        # Chroma presence is less reliable for white/neutral bobbers; when no
+        # colourful baseline was ever learned, fall back to template
+        # correlation + water-reference disappearance instead of never firing.
+        chroma_reliable = bool(self.baseline >= 8)
+        seen_ok = bool(self.seen_frames >= 5 or
+                       (not chroma_reliable and
+                        now - self.lock_time >= 1.0))
+        color_ok_eff = bool(color_ok) if chroma_reliable else True
+        base_ok = bool(seen_ok and self.miss_frames >= 2 and water_ok and
+                       color_ok_eff and corr_low)
+        # Reference-return rule: works even when colour presence never dropped
+        # (bright/neutral bobber).  Requires two frames matching pre-cast water
+        # + low template correlation, so a still-visible bobbing bobber cannot
+        # trigger it early.
+        rule_ok = bool(base_ok or (ref_gone and corr_low and seen_ok))
 
         # Model decision: continuous process, attention on the locked-bobber
         # center disk only.  A real bite is a sustained huge disappearance:
@@ -2656,9 +2761,20 @@ class BobberTracker:
         self.last_model_active = active
         model_enabled = bool(self.bite_model is not None and self.water_ref is not None
                              and self.water_ref.shape[:2] == small.shape[:2])
+        # A real bite must remove the bobber, not merely make the tiny model
+        # nervous: require >=2 missing frames + water-reference agreement so
+        # E is not pressed before the fish actually pulls the bobber under.
+        disappeared_ok = bool(
+            ref_gone or
+            ((not present) and self.miss_frames >= 2 and water_ok and
+             (corr_low or (self.baseline >= 8 and color_ok))))
         model_ok = bool(model_enabled and self.model_base is not None and
-                        self.disappear_frames >= 3 and hold_s >= 0.20)
-        bite = bool(model_ok if model_enabled else rule_ok)
+                        self.disappear_frames >= 2 and hold_s >= 0.12 and
+                        disappeared_ok)
+        # Otherwise fall back to the rule detector even when the model is
+        # loaded: some bobbers/scenes are rejected by the tiny model, and the
+        # rule path is what catches those real bites.
+        bite = bool((model_ok or rule_ok) if model_enabled else rule_ok)
         if bite:
             self.triggered = True
         return {'state': 'locked', 'bite': bite, 'count': color_count,

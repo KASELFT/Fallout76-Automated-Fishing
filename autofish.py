@@ -21,10 +21,9 @@
 在《辐射76》中使用自动化脚本可能违反 Bethesda 服务条款，风险自负。
 
 模组依赖说明：
-  当前版本必须安装 BetterFishing 模组（Nexus #3231，作者 owlyyy），
-  小游戏跟球依赖其改进后的轮盘/指针球（Dot_mc）机制。
-  后续计划开发原版（Vanilla）A/D 操控钓鱼支持，届时可不再依赖该模组；
-  该原版 A/D 功能目前尚未实现，请以未来版本说明为准。
+  默认支持原版（无模组）钓鱼的 A/D 红色扇形小游戏控制，不需要安装模组。
+  BetterFishing 模组（Nexus #3231，作者 owlyyy）为可选：安装后会自动识别
+  其轮盘/指针球（Dot_mc）机制并切换为跟球模式。
 """
 from __future__ import annotations
 
@@ -43,6 +42,7 @@ import cv2
 import numpy as np
 
 from f76_vision import Vision, BobberTracker
+from f76_io import imread, imwrite, SafeVideoWriter
 from win_ocr import ocr_fish_name, KNOWN_FISH_NAMES
 from f76win import (
     WindowCapture, find_game_window, get_client_geometry, is_foreground,
@@ -365,7 +365,7 @@ class TraceRecorder:
                     else:
                         small = frame
                     path = os.path.join(self.dir, shot)
-                    cv2.imwrite(path, small, [cv2.IMWRITE_JPEG_QUALITY, 85])
+                    imwrite(path, small, [cv2.IMWRITE_JPEG_QUALITY, 85])
                     self._frames.append(path)
                     while len(self._frames) > self.max_frames:
                         old = self._frames.pop(0)
@@ -1047,7 +1047,7 @@ def _write_fishing_snapshot(path, state, bobber, frame, frame_no, now,
         cv2.putText(canvas, 'MODEL VIEW unavailable', (360, ym + 40),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 180, 255), 1, cv2.LINE_AA)
     tmp = path + '.tmp.png'
-    cv2.imwrite(tmp, canvas)
+    imwrite(tmp, canvas)
     os.replace(tmp, path)
 
 
@@ -1084,7 +1084,7 @@ def annotate(frame, res, extra_text=''):
 
 
 def offline_analyze(path, template_dir, ui_scale):
-    frame = cv2.imread(path, cv2.IMREAD_COLOR)
+    frame = imread(path, cv2.IMREAD_COLOR)
     if frame is None:
         print('无法读取图片:', _display_path(path))
         return 2
@@ -1098,7 +1098,7 @@ def offline_analyze(path, template_dir, ui_scale):
     print('  dial:', res['dial'])
     print('  fish:', res['fish'])
     out = os.path.splitext(path)[0] + '_annotated.png'
-    cv2.imwrite(out, annotate(frame, res, 'offline'))
+    imwrite(out, annotate(frame, res, 'offline'))
     print('  标注图已保存:', _display_path(out))
     return 0
 
@@ -1413,7 +1413,7 @@ def main():
                                      interpolation=cv2.INTER_CUBIC)
             else:
                 ocr_img = crop
-            cv2.imwrite(fn, ocr_img)
+            imwrite(fn, ocr_img)
             name = ocr_fish_name(crop, work_dir=od) or '未识别'
             new_file = not os.path.exists(fish_log_path)
             with open(fish_log_path, 'a', encoding='utf-8') as f:
@@ -1510,7 +1510,7 @@ def main():
         md = os.path.dirname(mvp)
         if md:
             os.makedirs(md, exist_ok=True)
-        model_view_writer = cv2.VideoWriter(
+        model_view_writer = SafeVideoWriter(
             mvp, cv2.VideoWriter_fourcc(*'mp4v'),
             max(1.0, float(args.record_fps)), (1280, 720))
         if not model_view_writer.isOpened():
@@ -1522,7 +1522,7 @@ def main():
         rd = os.path.dirname(rp)
         if rd:
             os.makedirs(rd, exist_ok=True)
-        record_writer = cv2.VideoWriter(
+        record_writer = SafeVideoWriter(
             rp, cv2.VideoWriter_fourcc(*'mp4v'),
             max(1.0, float(args.record_fps)), (1280, 720))
         if not record_writer.isOpened():
@@ -1618,6 +1618,10 @@ def main():
     bait_switch_retries = 0
     bait_switch_press_count = 0
     bait_switch_last_press = 0.0
+    # If bait-name recognition is unreliable (e.g. a translation/tag mod),
+    # stop trying to auto-switch after one full W-A-S-D bait cycle and simply
+    # continue with the current bait instead of looping forever.
+    bait_auto_switch_disabled = False
     reward_ocr_done = False
     mg_success = False
     bobber_fail_saved = False
@@ -1753,7 +1757,7 @@ def main():
             if shot_manual:
                 os.makedirs(debug_dir, exist_ok=True)
                 fn = os.path.join(debug_dir, time.strftime('manual_%Y%m%d_%H%M%S.png'))
-                cv2.imwrite(fn, frame)
+                imwrite(fn, frame)
                 print('%s：截图已保存 %s' % (args.shot_key.upper(), _display_path(fn)))
 
             if not armed:
@@ -2564,7 +2568,7 @@ def main():
                             binfo.get('view'), bobber.roi_expand_stage,
                             (bobber.appearance or {}).get('fallback')), (16, 28),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2, cv2.LINE_AA)
-                        cv2.imwrite(fn, vis)
+                        imwrite(fn, vis)
                         print('[%.2f] 浮漂 2 秒未锁定（view=%s stage=%d ROI=%s）→ 诊断图 %s' % (
                             now, binfo.get('view'), bobber.roi_expand_stage,
                             tuple(round(float(x), 3) for x in rr),
@@ -2698,6 +2702,7 @@ def main():
                     # single-bait choice (e.g. 普通) merely picked a fallback
                     # after exhaustion, so casting with 改良 was wrongly allowed.
                     if (not bait_halted and bait_switch_target is None and
+                            not bait_auto_switch_disabled and
                             not msg_hit and not bait_msg_active and
                             args.bait_mode == 'auto' and
                             bait_order_explicit is not None and
@@ -2762,13 +2767,30 @@ def main():
                             # and bait-name recognition to settle before the next
                             # press.  Pressing every 0.45s caused double presses
                             # (overshooting the target and looping forever).
-                            if bait_switch_press_count >= 6:
-                                print('[%.2f] 切换鱼饵到 %s 失败（当前: %s），停止自动钓鱼以免用错鱼饵' % (
-                                    now, BAIT_LABEL.get(bait_switch_target, '未知'),
-                                    BAIT_LABEL.get(cur_bait, '未知')))
+                            if bait_switch_press_count >= 3:
+                                # Three D presses cycle through all bait types.
+                                # If the detected name never matched the target,
+                                # name recognition is unreliable (translation/tag
+                                # mods, unusual HUD) -- do not loop forever or
+                                # halt: continue fishing with the current bait.
+                                print('[%.2f] 无法确认鱼饵已切到 %s（当前识别: %s，匹配分数 %s）；'
+                                      '停止自动切换，按当前鱼饵继续钓鱼' % (
+                                          now,
+                                          BAIT_LABEL.get(bait_switch_target, '未知'),
+                                          BAIT_LABEL.get(cur_bait, '未知'),
+                                          ','.join('%s=%.2f' % (k, v) for k, v in
+                                                   sorted((bd.get('scores') or {}).items()))))
+                                bait_auto_switch_disabled = True
                                 bait_switch_target = None
-                                bait_halted = True
-                                mouse_driver.set_target(False)
+                                bait_switch_retries = 0
+                                bait_switch_press_count = 0
+                                bobber.appearance = None
+                                bobber.clear_water_reference()
+                                lure_learned = False
+                                lure_attempts = 0
+                                last_lure_learn = 0.0
+                                last_cast = 0.0
+                                bait_cast_ready_at = now + 0.8
                             else:
                                 print('[%.2f] 按 D 切换鱼饵（第%d次）: 当前 %s → 目标 %s' % (
                                     now, bait_switch_press_count + 1,
@@ -2802,7 +2824,7 @@ def main():
                                     la['w'], la['h'], la['chroma']))
                                 if args.debug:
                                     os.makedirs(debug_dir, exist_ok=True)
-                                    cv2.imwrite(os.path.join(debug_dir, 'lure_appearance.png'),
+                                    imwrite(os.path.join(debug_dir, 'lure_appearance.png'),
                                                 cv2.resize(la['patch'], None, fx=4, fy=4,
                                                            interpolation=cv2.INTER_NEAREST))
                             else:
@@ -3037,13 +3059,13 @@ def main():
                 if state != state_before or now - last_debug_save > 0.4:
                     last_debug_save = now
                     ann = annotate(frame, res, state)
-                    cv2.imwrite(os.path.join(debug_dir, 'annotated.png'), ann)
-                    cv2.imwrite(os.path.join(debug_dir, 'latest_raw.png'), frame)
+                    imwrite(os.path.join(debug_dir, 'annotated.png'), ann)
+                    imwrite(os.path.join(debug_dir, 'latest_raw.png'), frame)
                     if state == 'MINIGAME':
-                        cv2.imwrite(os.path.join(debug_dir, 'minigame_last.png'), ann)
-                        cv2.imwrite(os.path.join(debug_dir, 'mg_%03d.png' % frame_no), frame)
+                        imwrite(os.path.join(debug_dir, 'minigame_last.png'), ann)
+                        imwrite(os.path.join(debug_dir, 'mg_%03d.png' % frame_no), frame)
                 if state != state_before:
-                    cv2.imwrite(os.path.join(debug_dir, 'state_%s_%d.png' % (state, frame_no)), frame)
+                    imwrite(os.path.join(debug_dir, 'state_%s_%d.png' % (state, frame_no)), frame)
 
             # pace loop
             elapsed = time.time() - now
@@ -3104,10 +3126,10 @@ def run_self_test(template_dir):
         print('SELF-TEST SKIPPED: 未提供本地测试素材')
         return 0
     v = Vision(template_dir)
-    cast = cv2.imread(os.path.join(s, 'bar_cast.png'))
-    reel = cv2.imread(os.path.join(s, 'bar_reel.png'))
-    mini = cv2.imread(os.path.join(s, 'minigame.png'))
-    live = cv2.imread(os.path.join(s, 'game_challenges_2560x1440.png'))
+    cast = imread(os.path.join(s, 'bar_cast.png'))
+    reel = imread(os.path.join(s, 'bar_reel.png'))
+    mini = imread(os.path.join(s, 'minigame.png'))
+    live = imread(os.path.join(s, 'game_challenges_2560x1440.png'))
     ok = True
     if live is None:
         print('缺少 tests/assets/game_challenges_2560x1440.png（自检素材）')
@@ -3141,7 +3163,7 @@ def run_self_test(template_dir):
     ok &= f is not None and abs(f['angle_deg'] - 57.3) < 8
     # 1) learn the hanging lure from a real WAITING screenshot
     bt = BobberTracker()
-    wait_img = cv2.imread(os.path.join(s, 'waiting_view0.png'))
+    wait_img = imread(os.path.join(s, 'waiting_view0.png'))
     learned = wait_img is not None and bt.learn_appearance(wait_img)
     if learned:
         a = bt.appearance
@@ -3158,7 +3180,7 @@ def run_self_test(template_dir):
     locked = False
     bite_at = None
     for i, fp in enumerate(seq):
-        fr = cv2.imread(fp)
+        fr = imread(fp)
         info = bt.update(fr, 0)
         if info['state'] == 'locked':
             locked = True
