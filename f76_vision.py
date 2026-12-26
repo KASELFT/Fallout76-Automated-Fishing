@@ -540,6 +540,63 @@ class Vision:
         yy, xx = np.mgrid[0:rh, 0:rw]
         dist = np.hypot(xx - lcx, yy - lcy)
         gm_all = _gold_mask(roi, strict=True)
+        # 0) Gold fish body on the dark-filtered dial (primary).
+        # On bright/red water the red outline threshold can latch onto water
+        # glints near the centre while missing the pale-gold fish body; using
+        # the compact bright gold body as the primary candidate fixes the
+        # fish angle / progress alternating between the real fish and water.
+        try:
+            gm_body = gm_all & (dist < r * 0.975).astype(np.uint8)
+            _kb = max(3, int(round(r * 0.02)) | 1)
+            op_body = cv2.morphologyEx(
+                gm_body, cv2.MORPH_OPEN,
+                cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (_kb, _kb)))
+            _n, _lab, _st, _ce = cv2.connectedComponentsWithStats(op_body, 8)
+            _gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY).astype(np.float32)
+            _inside = dist < r * 0.95
+            _bg = float(np.median(_gray[_inside])) if _inside.any() else 0.0
+            _min_a = max(30, int(0.006 * r * r))
+            _max_a = int(0.09 * r * r)
+            _bc = []
+            for _i in range(1, _n):
+                _area = int(_st[_i, cv2.CC_STAT_AREA])
+                if _area < _min_a or _area > _max_a:
+                    continue
+                _px, _py = float(_ce[_i][0]), float(_ce[_i][1])
+                _rr = math.hypot(_px - lcx, _py - lcy)
+                if _rr < r * 0.06 or _rr > r * 0.96:
+                    continue
+                _bw = int(_st[_i, cv2.CC_STAT_WIDTH])
+                _bh = int(_st[_i, cv2.CC_STAT_HEIGHT])
+                if _bw <= 0 or _bh <= 0:
+                    continue
+                _fill = _area / float(_bw * _bh)
+                if (_fill < 0.22 or _bw / float(_bh) > 4.5 or
+                        _bh / float(_bw) > 4.5):
+                    continue
+                _gv = _gray[_lab == _i]
+                _mg = float(_gv.mean()) if _gv.size else 0.0
+                if _mg < max(150.0, _bg + 35.0):
+                    continue
+                _sc = (_area * (0.5 + 0.5 * min(1.0, _fill * 1.5)) *
+                       (0.4 + 0.6 * _mg / 255.0))
+                if hint is not None:
+                    _dh = math.hypot(_px - (hint[0] - x0),
+                                     _py - (hint[1] - y0))
+                    if _dh < 80.0:
+                        _sc *= 1.5
+                _bc.append((_sc, _area, _px, _py, _rr))
+            if _bc:
+                _bc.sort(reverse=True)
+                _, area, px, py, rr = _bc[0]
+                gx, gy = px + x0, py + y0
+                angle = math.degrees(math.atan2(py - lcy, px - lcx)) % 360.0
+                progress = 1.0 - (rr - r * 0.10) / (r * 0.90)
+                progress = max(0.0, min(1.0, progress))
+                return {'x': gx, 'y': gy, 'angle_deg': angle,
+                        'radius': rr, 'progress': progress, 'area': area}
+        except Exception:
+            pass
         # 1) Bright red outline of the fish icon.  Near the centre the fish's
         # pale-gold fill overlaps the pivot/ball and gold-blob detection can
         # jump to the pointer ball or a water glint; the red outline does not

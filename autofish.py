@@ -2455,7 +2455,7 @@ def main():
         'last_flip': 0.0, 'press_time': 0.0, 'last_log': 0.0,
         'virt_active': False, 'virt_angle': 0.0, 'virt_time': 0.0,
         'virt_anchor': 0.0, 'virt_half': 25.0, 'rate': 60.0,
-        'p_ref': None, 'p_ref_time': 0.0,
+        'p_ref': None, 'p_ref_time': 0.0, 'last_calib': 0.0,
     }
 
     def vanilla_release():
@@ -3052,6 +3052,7 @@ def main():
                         vst['virt_half'] = 25.0
                         vst['p_ref'] = None
                         vst['p_ref_time'] = 0.0
+                        vst['last_calib'] = 0.0
                         if args.game_mode == 'auto':
                             play_mode = 'vanilla' if vanilla_sector is not None else 'mod'
                         else:
@@ -3167,21 +3168,33 @@ def main():
                                 vst['p_ref_time'] = now
                             else:
                                 _dtp = now - vst['p_ref_time']
-                                if _pv >= vst['p_ref'] + 0.035 and _dtp <= 0.8:
+                                _can_calib = (now - vst.get('last_calib', 0.0) >= 0.45)
+                                if (_pv >= vst['p_ref'] + 0.05 and
+                                        0.08 <= _dtp <= 0.8 and _can_calib):
+                                    # Prefer the real red wedge centre when it
+                                    # is close to the fish; otherwise use the
+                                    # fish direction as the wedge reference.
+                                    _cal_ang = _fa
+                                    if (vanilla_sector is not None and
+                                            not vanilla_sector.get('held')):
+                                        _ws = float(vanilla_sector['center_deg'])
+                                        if abs(((_ws - _fa + 180.0) % 360.0) - 180.0) <= 60.0:
+                                            _cal_ang = _ws
                                     _old_v = (vst.get('virt_angle')
                                               if vst.get('virt_active') else None)
                                     vst['virt_active'] = True
-                                    vst['virt_angle'] = _fa % 360.0
+                                    vst['virt_angle'] = _cal_ang % 360.0
                                     vst['virt_time'] = now
-                                    vst['virt_anchor'] = _fa % 360.0
+                                    vst['virt_anchor'] = _cal_ang % 360.0
                                     if (vanilla_sector is not None and
                                             not vanilla_sector.get('held')):
                                         vst['virt_half'] = vanilla_sector.get(
                                             'half_deg', vst['virt_half'])
                                     if (_old_v is None or
-                                            abs(((_fa - _old_v + 180.0) % 360.0) - 180.0) > 8.0):
+                                            abs(((_cal_ang - _old_v + 180.0) % 360.0) - 180.0) > 8.0):
                                         print('[%.2f] 检测到鱼向中心移动 → 记录扇区基准角度 %.1f°' % (
-                                            now, _fa % 360.0))
+                                            now, _cal_ang % 360.0))
+                                    vst['last_calib'] = now
                                     vst['p_ref'] = _pv
                                     vst['p_ref_time'] = now
                                 elif _pv < vst['p_ref'] or _dtp > 0.8:
