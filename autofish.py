@@ -2457,7 +2457,7 @@ def main():
         print(' 已自动启动（无需按快捷键）  %s = 退出    %s = 保存截图' % (
             args.quit_key.upper(), args.shot_key.upper()))
     print(' 逻辑: 未检测到 "E) 抛竿 / E) 开始卷线" 时完全待机(IDLE)，不碰鼠标；')
-    print('       检测到钓鱼提示后才接管（抛竿 → 等浮漂下沉咬钩 → 小游戏跟球）。')
+    print('       检测到钓鱼提示后才接管（抛竿 → 等浮漂下沉咬钩 → 小游戏 A/D 扇形）。')
     if args.bait_mode == 'auto':
         if bait_order_explicit is None:
             print(' 鱼饵模式: 自动切换（全部: 普通 → 改良 → 卓越）')

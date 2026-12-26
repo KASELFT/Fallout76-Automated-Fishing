@@ -7,13 +7,12 @@ defined in the SWF, which lets us infer the exact meaning of the HUD pieces:
   * BOBBERING state : button hint bar shows  E) 开始卷线 (fish has bitten)
   * MINIGAME state  : a 300x300 logical-pixel dial is shown.  It has three
                       concentric rings, a center pivot dot, a catch-zone
-                      "slice" (90 degrees wide in the BetterFishing SWF) and the
+                      "slice" (90 degrees wide in the vanilla fishing SWF) and the
                       fish icon.  Fish position is given by
                       angle = fishAngle, radius = 15 + (150-15)*(1-fishProgress)
                       i.e. fish moves towards the center as it is reeled in.
 
-We detect the HUD visually, which works with BetterFishing installed (it
-changes the slice rendering but not the prompts or the fish icon).
+We detect the HUD visually for the vanilla fishing minigame.
 """
 from __future__ import annotations
 
