@@ -48,19 +48,19 @@ def _ui_downscale(frame, scales, max_h=1080):
 
 
 def _text_mask(img_bgr):
-    """Black/white text mask: grayscale + Otsu binarization.
+    """Black/white text mask using local bright-stroke contrast.
 
-    The HUD prompt / bait text is bright on a dark backing; converting to pure
-    black/white makes matching insensitive to gold tint, lighting and colored
-    scenery behind the semi-transparent HUD bar.
+    A global threshold (Otsu) splits on bright scenery behind the
+    semi-transparent bottom HUD bar and can miss the prompt in bright reverse
+    views.  Subtracting a wide Gaussian local background keeps only bright
+    text strokes -> pure black/white mask robust to lighting and view.
     """
-    gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
-    try:
-        _, bw = cv2.threshold(gray, 0, 1,
-                              cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-        return bw.astype(np.float32)
-    except Exception:
-        return (gray > 125).astype(np.float32)
+    gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    bg = cv2.GaussianBlur(gray, (0, 0), 13.0)
+    m = (gray - bg) > 18.0
+    if not m.any():
+        m = gray > 125.0
+    return m.astype(np.float32)
 
 
 def _gold_mask(img_bgr, strict=True):
