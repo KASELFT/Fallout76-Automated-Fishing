@@ -557,7 +557,14 @@ def _draw_model_view(bobber, state, now, frame_no):
     canvas = np.full((720, 1280, 3), 16, dtype=np.uint8)
     cv2.putText(canvas, 'MODEL VIEW ONLY - grayscale center disk (stretched rectangle), 5-frame history',
                 (20, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.66, (0, 255, 255), 2, cv2.LINE_AA)
-    cv2.putText(canvas, 'STATE %s  frame=%d  t=%.2f' % (state, frame_no, now),
+    _blk = getattr(bobber, 'last_model_block', None)
+    _bdx = getattr(bobber, 'last_model_block_dx', 0)
+    _bdy = getattr(bobber, 'last_model_block_dy', 0)
+    _blk_txt = ('  block=%s/9 dx=%+d dy=%+d' % (
+        (_blk + 1) if isinstance(_blk, int) else '?', _bdx, _bdy)
+        if _blk is not None else '')
+    cv2.putText(canvas, 'STATE %s  frame=%d  t=%.2f%s' % (
+        state, frame_no, now, _blk_txt),
                 (20, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (220, 220, 220), 1, cv2.LINE_AA)
     ref = bobber.last_model_ref
     cur = bobber.last_model_patch

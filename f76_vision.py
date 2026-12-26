@@ -1212,6 +1212,7 @@ class BobberTracker:
             self.model_base = None
             self.model_base_samples = []
             self.patch_history = []
+            self.model_blocks = []
             self.prob_history = []
             self.model_hit_streak = 0
             self.disappear_frames = 0
@@ -1885,6 +1886,7 @@ class BobberTracker:
         self.model_base_samples = []
         self.model_base = None
         self.patch_history = []
+        self.model_blocks = []
         self.prob_history = []
         self.model_hit_streak = 0
         self.strong_hit_streak = 0
@@ -2231,6 +2233,7 @@ class BobberTracker:
         self.model_base = None
         self.model_base_samples = []
         self.patch_history = []
+        self.model_blocks = []
         self.prob_history = []
         self.model_hit_streak = 0
         self.disappear_frames = 0
@@ -2263,6 +2266,7 @@ class BobberTracker:
         self.model_base = None
         self.model_base_samples = []
         self.patch_history = []
+        self.model_blocks = []
         self.prob_history = []
         self.model_hit_streak = 0
         self.disappear_frames = 0
@@ -3225,6 +3229,7 @@ class BobberTracker:
                 self.model_base = None
                 self.model_base_samples = []
                 self.patch_history = []
+                self.model_blocks = []
                 self.prob_history = []
                 self.model_hit_streak = 0
                 self.disappear_frames = 0
@@ -3407,6 +3412,7 @@ class BobberTracker:
                     self.model_base = None
                     self.model_base_samples = []
                     self.patch_history = []
+                    self.model_blocks = []
                     self.prob_history = []
                     self.model_hit_streak = 0
                     self.disappear_frames = 0
@@ -3493,66 +3499,177 @@ class BobberTracker:
                         np.sqrt((ldiff * ldiff).sum(axis=2))[pdisk].mean())
 
         # --- Grayscale motion-trajectory tiny model (color-free) ---
-        # Features: normalized residual vs pre-cast water + 3-frame grayscale
-        # motion trajectory. Baseline (floating bobber) is learned online from
-        # the first 6 locked frames of this cast.
+        # Multi-block ensemble: the landing area around the locked bobber is
+        # split into a 3x3 grid of 64x64 patches (step 36 px on 1280x720).
+        # Each block has its own reference/history/baseline/probability — i.e.
+        # multiple independent model instances — and ANY block reporting a
+        # sustained bite triggers the hook.
         prob = None
         gray_close = False
         wd_ratio = None
         peak_ratio = None
         tex_avg = None
+        self._mb_active = False
+        self._mb_strong = False
+        self._mb_gray = False
+        self._mb_prob = None
+        self._mb_tex = None
+        self._mb_frames = 0
+        self._mb_since = None
+        self._mb_hold = 0.0
+        self._mb_since = None
+        self._mb_blocks_active = 0
+        self.last_model_block = None
         if (self.bite_model is not None and self.water_ref is not None and
                 self.water_ref.shape[:2] == small.shape[:2]):
             try:
                 bm = self.bite_model
-                rp, cp = bm['extract_patches'](self.water_ref, small,
-                                               self.locked[0], self.locked[1],
-                                               bm['patch_size'])
-                self.patch_history.append(cp)
-                if len(self.patch_history) > bm['history']:
-                    self.patch_history = self.patch_history[-bm['history']:]
-                st = bm['patch_stats'](rp, cp)  # wd, corr, peak, noise, lap, grad, std, mean
-                self.last_model_ref = rp
-                self.last_model_patch = cp
-                self.last_model_stats = st
-                if self.model_base is None:
-                    self.model_base_samples.append(
-                        (st[0], st[1], st[2], st[4], st[5], st[6], st[7]))
-                    if len(self.model_base_samples) >= 6:
-                        arr = np.array(self.model_base_samples, dtype=np.float32)
-                        self.model_base = tuple(float(v) for v in np.median(arr, axis=0))
-                        self.model_base_samples = []
-                if self.model_base is not None:
-                    feat = bm['features_seq'](rp, self.patch_history, self.model_base)
-                    x = (feat - bm['mean']) / bm['std']
-                    z1 = x @ bm['W1'] + bm['b1']
-                    a1 = np.maximum(0.0, z1)
-                    logit = float((a1 @ bm['W2'] + bm['b2'])[0])
-                    prob = float(1.0 / (1.0 + np.exp(-max(-30.0, min(30.0, logit)))))
-                    wd_ratio = min(3.0, max(0.0, st[0] / max(0.5, self.model_base[0])))
-                    peak_ratio = min(3.0, max(0.0, st[2] / max(0.5, self.model_base[2])))
-                    lap_ratio = st[4] / max(0.25, self.model_base[3])
-                    grad_ratio = st[5] / max(0.25, self.model_base[4])
-                    std_ratio = st[6] / max(0.25, self.model_base[5])
-                    # Average local self-reference texture relative to the
-                    # floating-bobber baseline.  Complete disappearance makes
-                    # this collapse (huge visual change), while wave motion /
-                    # bobbing keeps it near 1.0.
-                    tex_avg = (lap_ratio + grad_ratio + std_ratio) / 3.0
-                    self.last_gray_ratio = (wd_ratio, peak_ratio)
-                    self.last_model_base = self.model_base
-                    self.last_model_tex = tex_avg
-                    self.last_model_prob = prob
-                    # Water like pre-cast: either reference residual drops, or
-                    # (for animated bright waves) local self-texture returns to
-                    # surrounding-water level.
-                    gray_close = bool(
-                        (wd_ratio < 0.65 and peak_ratio < 0.70) or
-                        (lap_ratio < 0.78 and std_ratio < 0.78))
+                if not hasattr(self, 'model_blocks') or self.model_blocks is None:
+                    self.model_blocks = []
+                if not self.model_blocks:
+                    _step = 36
+                    _offs = []
+                    for _dy in (-_step, 0, _step):
+                        for _dx in (-_step, 0, _step):
+                            _offs.append((_dx, _dy))
+                    self.model_blocks = [
+                        {'idx': _i, 'dx': _dx, 'dy': _dy,
+                         'hist': [], 'base': None, 'base_samples': [],
+                         'ref': None, 'patch': None, 'stats': None,
+                         'prob': None, 'tex': None, 'wd': None, 'peak': None,
+                         'active': False, 'since': None, 'frames': 0,
+                         'hold': 0.0, 'gray': False}
+                        for _i, (_dx, _dy) in enumerate(_offs)
+                    ]
+                _any_active = False
+                _any_strong = False
+                _any_gray = False
+                _active_best = None   # (frames, hold, prob, idx)
+                _prob_best = None     # (prob, -tex, idx)
+                _max_prob = None
+                _max_tex = None
+                for _blk in self.model_blocks:
+                    _cx = self.locked[0] + _blk['dx']
+                    _cy = self.locked[1] + _blk['dy']
+                    rp, cp = bm['extract_patches'](
+                        self.water_ref, small, _cx, _cy, bm['patch_size'])
+                    _blk['ref'] = rp
+                    _blk['patch'] = cp
+                    _blk['hist'].append(cp)
+                    if len(_blk['hist']) > bm['history']:
+                        _blk['hist'] = _blk['hist'][-bm['history']:]
+                    st = bm['patch_stats'](rp, cp)
+                    _blk['stats'] = st
+                    if _blk['base'] is None:
+                        _blk['base_samples'].append(
+                            (st[0], st[1], st[2], st[4], st[5], st[6], st[7]))
+                        if len(_blk['base_samples']) >= 6:
+                            arr = np.array(_blk['base_samples'], dtype=np.float32)
+                            _blk['base'] = tuple(
+                                float(v) for v in np.median(arr, axis=0))
+                            _blk['base_samples'] = []
+                    _p = None
+                    _tex = None
+                    _wd = None
+                    _pk = None
+                    _gclose = False
+                    if _blk['base'] is not None:
+                        _base = _blk['base']
+                        feat = bm['features_seq'](rp, _blk['hist'], _base)
+                        x = (feat - bm['mean']) / bm['std']
+                        z1 = x @ bm['W1'] + bm['b1']
+                        a1 = np.maximum(0.0, z1)
+                        logit = float((a1 @ bm['W2'] + bm['b2'])[0])
+                        _p = float(1.0 / (1.0 + np.exp(
+                            -max(-30.0, min(30.0, logit)))))
+                        _wd = min(3.0, max(0.0, st[0] / max(0.5, _base[0])))
+                        _pk = min(3.0, max(0.0, st[2] / max(0.5, _base[2])))
+                        _lap_r = st[4] / max(0.25, _base[3])
+                        _grad_r = st[5] / max(0.25, _base[4])
+                        _std_r = st[6] / max(0.25, _base[5])
+                        _tex = (_lap_r + _grad_r + _std_r) / 3.0
+                        _gclose = bool(
+                            (_wd < 0.65 and _pk < 0.70) or
+                            (_lap_r < 0.78 and _std_r < 0.78))
+                        if _max_prob is None or _p > _max_prob:
+                            _max_prob = _p
+                        if _max_tex is None or _tex < _max_tex:
+                            _max_tex = _tex
+                        if (_prob_best is None or
+                                (_p, -_tex) > (_prob_best[0], -_prob_best[1])):
+                            _prob_best = (_p, _tex, _blk['idx'])
+                    _blk['prob'] = _p
+                    _blk['tex'] = _tex
+                    _blk['wd'] = _wd
+                    _blk['peak'] = _pk
+                    _blk['gray'] = _gclose
+                    _b_act = bool(
+                        (_p is not None and _tex is not None and
+                         _p >= 0.55 and _tex < 0.84) or
+                        (_tex is not None and _tex < 0.62 and
+                         (_p is None or _p >= 0.30)))
+                    _blk['active'] = _b_act
+                    if _b_act:
+                        if _blk['since'] is None:
+                            _blk['since'] = now
+                        _blk['frames'] += 1
+                        _blk['hold'] = now - _blk['since']
+                        _any_active = True
+                        if _blk['tex'] is not None and _blk['tex'] < 0.62:
+                            _any_strong = True
+                        if _gclose:
+                            _any_gray = True
+                        _key = (_blk['frames'], _blk['hold'],
+                                _p if _p is not None else 0.0)
+                        if _active_best is None or _key > _active_best[0]:
+                            _active_best = (_key, _blk)
+                    else:
+                        _blk['since'] = None
+                        _blk['frames'] = 0
+                        _blk['hold'] = 0.0
+                # choose best block to display and aggregate state
+                if _active_best is not None:
+                    _bb = _active_best[1]
+                    self._mb_active = True
+                    self._mb_since = _bb['since']
+                    self._mb_frames = _bb['frames']
+                    self._mb_hold = _bb['hold']
+                    self._mb_blocks_active = sum(
+                        1 for _b2 in self.model_blocks if _b2['active'])
+                else:
+                    _bb = None
+                    if _prob_best is not None:
+                        _bb = self.model_blocks[_prob_best[2]]
+                    else:
+                        _bb = self.model_blocks[4]
+                self._mb_strong = _any_strong
+                self._mb_gray = _any_gray
+                self._mb_prob = _max_prob
+                self._mb_tex = _max_tex
+                self.last_model_block = _bb['idx']
+                self.last_model_ref = _bb['ref']
+                self.last_model_patch = _bb['patch']
+                self.last_model_stats = _bb['stats']
+                self.last_model_base = _bb['base']
+                self.patch_history = list(_bb['hist'])
+                self.model_base = _bb['base']
+                prob = _bb['prob']
+                tex_avg = _bb['tex']
+                wd_ratio = _bb['wd']
+                peak_ratio = _bb['peak']
+                gray_close = _bb['gray']
+                self.last_model_prob = _bb['prob']
+                self.last_model_tex = _bb['tex']
+                self.last_model_hold = _bb['hold']
+                self.last_model_active = _bb['active']
+                self.last_gray_ratio = (
+                    _bb['wd'] if _bb['wd'] is not None else 0.0,
+                    _bb['peak'] if _bb['peak'] is not None else 0.0)
+                self.last_model_block_dx = _bb['dx']
+                self.last_model_block_dy = _bb['dy']
             except Exception:
                 prob = None
                 gray_close = False
-
         if self.baseline is None:
             self.baseline = float(max(color_count, 1))
         # Independent recent water/colour reference differences (updated on
@@ -3689,21 +3806,20 @@ class BobberTracker:
         # Brief dips and surrounding-water wave fluctuations are ignored.
         self.prob_history.append(prob)
         self.prob_history = self.prob_history[-5:]
-        model_active = bool(prob is not None and tex_avg is not None and
-                            prob >= 0.55 and tex_avg < 0.84)
-        strong_collapse = bool(tex_avg is not None and tex_avg < 0.62 and
-                               (prob is None or prob >= 0.30))
+        model_active = bool(getattr(self, '_mb_active', False))
+        strong_collapse = bool(getattr(self, '_mb_strong', False))
         active = bool(model_active or strong_collapse)
-        if active:
-            if self.disappear_since is None:
-                self.disappear_since = now
-            self.disappear_frames += 1
-            self.model_hit_streak += 1
+        if active and self._mb_since is not None:
+            self.disappear_since = self._mb_since
+            self.disappear_frames = max(1, int(self._mb_frames))
+            self.model_hit_streak = self.disappear_frames
+            hold_s = float(self._mb_hold)
+            gray_close = bool(getattr(self, '_mb_gray', gray_close))
         else:
             self.disappear_since = None
             self.disappear_frames = 0
             self.model_hit_streak = 0
-        hold_s = (now - self.disappear_since) if self.disappear_since is not None else 0.0
+            hold_s = 0.0
         self.last_model_hold = hold_s
         self.last_model_active = active
         model_enabled = bool(self.bite_model is not None and self.water_ref is not None
