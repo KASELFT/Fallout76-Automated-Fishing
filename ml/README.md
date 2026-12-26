@@ -134,6 +134,14 @@ python ml/train_hard_spot.py --session local_artifacts/hard_spot/session_XXXXXXX
 - 夜间难点补充验证（session_20261226_234917）：发现失败抛竿被手写定位锁到偏差约 65px 的水纹位置 → 新增 `train_landing_hard.py` 微调落水模型（新模型在失败帧上给出正确落点置信度 0.89~0.98）；
 - 最终实机验证（session_20261226_235258，夜间 + 新落水模型 + 收紧视觉消失门控）：3 次真实咬钩全部进入小游戏，0 次失败提竿、0 次流水误提竿。
 
+## 37 鱼饵分组测试工具
+
+```bat
+python tools/analyze_bait_groups.py --session local_artifacts/bait_groups/session_37 --group-size 5
+```
+
+输出每组 `group_N.json`、`report.md`，并列出所有无鱼获抛竿的提竿次数、最大进度、锁定位置与模型指标；完整报告见 `docs/bait_group_report.md`。
+
 ## 训练数据来源
 
 仓库不包含体积较大的原始帧数据（`ml/data/` 已 gitignore）。当前本地训练集包括：

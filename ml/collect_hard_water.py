@@ -6,6 +6,7 @@ The matching autofish trace (local_artifacts/trace/<session>/trace.jsonl) gives
 state, lock position, hook attempts and MINIGAME outcomes used as weak labels.
 """
 import argparse
+import glob
 import json
 import os
 import subprocess
@@ -27,6 +28,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--duration', type=float, default=180.0)
     ap.add_argument('--fps', type=float, default=12.0)
+    ap.add_argument('--max-casts', type=int, default=0,
+                    help='stop after this many BOBBERING cast starts (bait group count)')
     ap.add_argument('--out', default='')
     args = ap.parse_args()
     stamp = time.strftime('%Y%m%d_%H%M%S')
@@ -53,8 +56,53 @@ def main():
     t0 = time.time()
     writer = None
     n = 0
+    trace_path = None
+    cast_seen = 0
+    prev_state = None
+    last_busy = time.time()
     try:
         while time.time() - t0 < args.duration:
+            # Track casts from the newest autofish trace so we can stop after
+            # exactly N baits/casts have been used.
+            if args.max_casts > 0:
+                if trace_path is None or not os.path.isfile(trace_path):
+                    for cand in sorted(glob.glob(os.path.join(
+                            ROOT, 'local_artifacts', 'trace', '*')),
+                            key=os.path.getmtime, reverse=True):
+                        tp = os.path.join(cand, 'trace.jsonl')
+                        if os.path.isfile(tp):
+                            try:
+                                first = json.loads(open(tp, encoding='utf-8').readline())['ts']
+                            except Exception:
+                                continue
+                            if first >= t0 - 1.0:
+                                trace_path = tp
+                                break
+                if trace_path and os.path.isfile(trace_path):
+                    st_now = None
+                    try:
+                        _cnt = 0; _prev = None
+                        with open(trace_path, encoding='utf-8', errors='ignore') as tf:
+                            for line in tf:
+                                try:
+                                    rr = json.loads(line)
+                                except Exception:
+                                    continue
+                                stt = rr.get('state')
+                                if stt == 'BOBBERING' and _prev != 'BOBBERING':
+                                    _cnt += 1
+                                _prev = stt
+                                st_now = stt
+                        cast_seen = _cnt
+                        if cast_seen >= args.max_casts and st_now not in (
+                                'BOBBERING', 'MINIGAME'):
+                            if time.time() - last_busy > 2.0:
+                                print('max casts reached:', cast_seen)
+                                break
+                        if st_now in ('BOBBERING', 'MINIGAME'):
+                            last_busy = time.time()
+                    except Exception:
+                        pass
             fr = cap.capture()
             if fr is None:
                 time.sleep(0.02)
@@ -87,7 +135,7 @@ def main():
         logf.close()
     with open(os.path.join(outdir, 'times.json'), 'w', encoding='utf-8') as fh:
         json.dump({'t0': t0, 'fps': args.fps, 'times': times,
-                   'frames': n, 'log': log_path}, fh)
+               'frames': n, 'log': log_path, 'max_casts': args.max_casts}, fh)
     mins = sum(1 for x in lines if '进入抓鱼界面 →' in x and '未进入抓鱼界面' not in x)
     hooks = sum(1 for x in lines if '按 E 提竿' in x)
     print('recorded frames=%d duration=%.1fs minigames=%d hook_presses=%d out=%s' % (

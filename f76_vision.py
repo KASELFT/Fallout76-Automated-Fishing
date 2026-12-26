@@ -4141,8 +4141,19 @@ class BobberTracker:
         # become true while the bobber is still visible (flowing acid water
         # changes water_diff/color_diff), which caused false hook presses.
         _absence_color = bool((not present) or self.miss_frames >= 2)
-        visually_gone = bool((self._center_gone_streak >= 2) or
-                             ((_absence_color or not chroma_reliable) and corr_low))
+        _cdb = self.center_diff_base
+        if _cdb is not None and _cdb >= 8.0 and center_diff is not None:
+            # high-contrast scenes: center-disk residual is authoritative;
+            # colour/correlation artefacts on ripples must not bypass it.
+            visually_gone = bool(self._center_gone_streak >= 2)
+        elif _cdb is not None and _cdb < 8.0:
+            # low-contrast night: center residual is noisy, use colour count
+            # disappearance (fast when bobber really vanished) or corr drop.
+            visually_gone = bool((self.miss_frames >= 3 and color_count <= 2) or
+                                 ((_absence_color or not chroma_reliable) and corr_low))
+        else:
+            visually_gone = bool((self._center_gone_streak >= 2) or
+                                 ((_absence_color or not chroma_reliable) and corr_low))
         if not visually_gone:
             # Hard water / fake jitter with the bobber still visible: do not
             # light any model block yellow or report a yellow cluster, even
@@ -4192,7 +4203,8 @@ class BobberTracker:
         # Otherwise fall back to the rule detector even when the model is
         # loaded: some bobbers/scenes are rejected by the tiny model, and the
         # rule path is what catches those real bites.
-        bite = bool((model_ok or cluster_ok or rule_ok)
+        _rule_eff = bool(rule_ok and (visually_gone or not model_decision_enabled))
+        bite = bool((model_ok or cluster_ok or _rule_eff)
                     if model_decision_enabled else rule_ok)
         if bite:
             self.triggered = True
