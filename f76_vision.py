@@ -823,6 +823,13 @@ class BobberTracker:
         'reverse': (0.40, 0.66, 0.56, 0.84),  # character on the right
         'facing': (0.56, 0.48, 0.72, 0.70),   # character far left / wide view
     }
+    # Fallback player silhouette boxes (normalized) for preview display when
+    # the silhouette component is temporarily unavailable in a dark frame.
+    PLAYER_PRIORS = {
+        'normal': (0.11, 0.24, 0.43, 0.98),
+        'reverse': (0.59, 0.22, 0.94, 0.98),
+        'facing': (0.09, 0.05, 0.34, 0.52),
+    }
 
     """Detect the float (bobber) after casting and notice when it goes under.
 
@@ -848,6 +855,14 @@ class BobberTracker:
         self.auto_roi = auto_roi
         # Learned before each cast while the lure/bobber hangs on the rod.
         self.appearance = None
+        self.forced_view = None
+        self.last_view_scores = {}
+        self.last_view_boxes = {}
+        self._stable_view = None
+        self._view_candidate = None
+        self._view_candidate_count = 0
+        self._view_candidate_since = 0.0
+        self._view_candidate_last = 0.0
         # Pre-cast water reference (no bobber / line out) at the fixed view.
         self.water_ref = None
         self.precast_stack = []
@@ -901,6 +916,67 @@ class BobberTracker:
         """Forget the pre-cast water reference (call when entering WAITING)."""
         self.water_ref = None
         self.precast_stack = []
+        self.water_ref_postcast = False
+
+    def _ensure_postcast_reference(self, small):
+        """After a view switch invalidates the pre-cast reference, build a
+        local water reference estimate by inpainting the locked bobber center.
+
+        Used only so the bite-model view keeps visualizing REF/CURRENT/history
+        after the switch; the tiny model's decision is disabled for a post-cast
+        synthetic reference (colour-disappearance / rule detection still hooks).
+        """
+        if self.water_ref is not None or self.locked is None or small is None:
+            return
+        try:
+            ref = small.copy()
+            sh, sw = ref.shape[:2]
+            xi = int(round(self.locked[0])); yi = int(round(self.locked[1]))
+            half = 32; size = 64
+            x0 = xi - half; y0 = yi - half
+            x1 = x0 + size; y1 = y0 + size
+            pad_l = max(0, -x0); pad_t = max(0, -y0)
+            pad_r = max(0, x1 - sw); pad_b = max(0, y1 - sh)
+            crop = ref[max(0, y0):min(sh, y1), max(0, x0):min(sw, x1)]
+            if crop.size == 0:
+                return
+            if pad_l or pad_t or pad_r or pad_b:
+                crop = cv2.copyMakeBorder(crop, pad_t, pad_b, pad_l, pad_r,
+                                          cv2.BORDER_REPLICATE)
+            yy, xx = np.ogrid[:size, :size]
+            disk = ((xx - half) ** 2 + (yy - half) ** 2 <= 27 ** 2)
+            mask = (disk.astype(np.uint8)) * 255
+            try:
+                filled = cv2.inpaint(crop, mask, 5, cv2.INPAINT_TELEA)
+            except Exception:
+                filled = crop.copy()
+                ring = ~disk
+                if ring.any():
+                    med = np.median(crop[ring], axis=0).astype(np.uint8)
+                    filled[disk] = med
+                else:
+                    filled[disk] = (30, 30, 30)
+            ry0 = max(0, y0); ry1 = min(sh, y1)
+            rx0 = max(0, x0); rx1 = min(sw, x1)
+            filled_crop = filled[ry0 - y0:ry1 - y0, rx0 - x0:rx1 - x0]
+            ref[ry0:ry1, rx0:rx1] = filled_crop
+            self.water_ref = ref
+            self.water_ref_postcast = True
+            self.baseline_water_diff = None
+            self.baseline_color_diff = None
+            self.recent_water_diff = []
+            self.recent_color_diff = []
+            self.miss_water = []
+            self.miss_color = []
+            self.model_base = None
+            self.model_base_samples = []
+            self.patch_history = []
+            self.prob_history = []
+            self.model_hit_streak = 0
+            self.disappear_frames = 0
+            self.disappear_since = None
+        except Exception:
+            pass
 
     def add_precast_frame(self, frame):
         """Collect clean WAITING frames and build a median water reference.
@@ -919,50 +995,244 @@ class BobberTracker:
         if len(self.precast_stack) >= 3:
             self.water_ref = np.median(np.stack(self.precast_stack, axis=0),
                                        axis=0).astype(np.uint8)
+            self.water_ref_postcast = False
         return len(self.precast_stack)
 
-    def _classify_waiting_view(self, small):
-        """Classify the three fishing camera layouts from the character blob.
+    def _stabilize_view(self, raw_view, now):
+        """Time hysteresis for view classification.
 
-        Normal: large dark character on the left half.
-        Reverse: large dark character on the right half.
-        Facing/wide: character is small/far (no large lower-half dark blob).
+        Player-position detection may be momentarily weak on dark frames; a
+        new view must win for 3 consecutive calls spanning >=0.25 s before it
+        replaces the stable view.  This prevents the ROI from flapping while
+        the camera is untouched.
         """
-        hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
-        V = hsv[:, :, 2]; S = hsv[:, :, 1]
+        forced = getattr(self, 'forced_view', None)
+        if forced in self.VIEW_ZONES:
+            self._stable_view = forced
+            return forced
+        if raw_view not in self.VIEW_ZONES:
+            raw_view = getattr(self, '_stable_view', None) or 'normal'
+        if getattr(self, '_stable_view', None) not in self.VIEW_ZONES:
+            self._stable_view = raw_view
+            self._view_candidate = None
+            self._view_candidate_count = 0
+            self._view_candidate_since = 0.0
+            self._view_candidate_last = now
+            return raw_view
+        if raw_view == self._stable_view:
+            self._view_candidate = None
+            self._view_candidate_count = 0
+            self._view_candidate_since = 0.0
+            self._view_candidate_last = now
+            return raw_view
+        if (raw_view == getattr(self, '_view_candidate', None) and
+                now - getattr(self, '_view_candidate_last', 0.0) <= 1.2):
+            self._view_candidate_count += 1
+        else:
+            self._view_candidate = raw_view
+            self._view_candidate_count = 1
+            self._view_candidate_since = now
+        self._view_candidate_last = now
+        if (self._view_candidate_count >= 3 and
+                now - self._view_candidate_since >= 0.25):
+            self._stable_view = raw_view
+            self._view_candidate = None
+            self._view_candidate_count = 0
+            self._view_candidate_since = 0.0
+            return raw_view
+        return self._stable_view
+
+    def _classify_waiting_view(self, small):
+        """Classify the three fishing camera views from the player position.
+
+        Camera-anchored player locations:
+          * normal  : large lower body silhouette, left  (cx~0.24, bottom~0.84)
+          * reverse : large lower body silhouette, right (cx~0.78, bottom~0.84)
+          * facing  : small player standing upper-left  (cx~0.20, cy~0.27)
+        Thresholds adapt to the frame's brightness percentiles so dark/night
+        scenes and bright scenes both work; silhouette aspect ratio rejects
+        flat dark-water patches at the bottom.
+        """
+        forced = getattr(self, 'forced_view', None)
+        if forced in self.VIEW_ZONES:
+            self.last_view_scores = {forced: 1.0}
+            return forced
         sh, sw = small.shape[:2]
-        m = ((V < 80) & (S < 150)).astype(np.uint8)
-        m[int(sh * 0.80):, :] = 0
-        m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
-        m = cv2.dilate(m, np.ones((9, 9), np.uint8))
-        n, lab, st, ce = cv2.connectedComponentsWithStats(m, 8)
-        big = []
-        huge = False
-        for i in range(1, n):
-            area = int(st[i, cv2.CC_STAT_AREA])
-            cx = float(ce[i][0]) / sw
-            cy = float(ce[i][1]) / sh
-            top = int(st[i, cv2.CC_STAT_TOP])
-            hh = int(st[i, cv2.CC_STAT_HEIGHT])
-            ww = int(st[i, cv2.CC_STAT_WIDTH])
-            bottom = (top + hh) / float(sh)
-            if area > 160000 or ww > 0.55 * sw:
-                huge = True
+        if sh < 16 or sw < 16:
+            return 'normal'
+        hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+        V = hsv[:, :, 2]
+        S = hsv[:, :, 1]
+        scores = {'normal': 0.0, 'reverse': 0.0, 'facing': 0.0}
+        comp_scores = {'normal': 0.0, 'reverse': 0.0, 'facing': 0.0}
+        boxes = {}
+        box_scores = {'normal': 0.0, 'reverse': 0.0, 'facing': 0.0}
+        area_img = float(sw * sh)
+
+        # Adaptive + fixed darkness thresholds (night scenes get low adaptive
+        # thresholds; bright scenes use the fixed thresholds too).  Keep points
+        # closer than 1.5 only once so dark-scene percentiles (e.g. 9/10/11/12)
+        # all contribute instead of collapsing to a single fragile component.
+        thrs = []
+        for p in (5, 8, 12, 16, 22, 30, 40):
+            thrs.append(float(np.percentile(V, p)))
+        thrs += [35.0, 50.0, 70.0, 90.0, 110.0]
+        uniq = []
+        for t in sorted(thrs):
+            if t < 6.0:
                 continue
-            # Character armor spans down to near the bottom of the frame;
-            # dark trees/terrain blobs do not reach that low and are ignored.
-            if (area >= 30000 and cy >= 0.40 and hh >= 220 and
-                    bottom >= 0.72 and top < sh * 0.55):
-                big.append((area, cx))
-        if any(cx > 0.55 for _, cx in big):
-            return 'reverse'
-        if any(cx < 0.45 for _, cx in big):
-            return 'normal'
-        if huge:
-            # Dark/foggy scene where the character merged with background:
-            # ambiguous -> keep the default normal view.
-            return 'normal'
-        return 'facing'
+            if all(abs(t - u) > 1.5 for u in uniq):
+                uniq.append(t)
+        for vt in uniq:
+            m = ((V < vt) & (S < 180)).astype(np.uint8)
+            m[int(sh * 0.84):, :] = 0   # ignore HUD/HP bar & bottom prompt
+            m = cv2.morphologyEx(m, cv2.MORPH_OPEN,
+                                 np.ones((3, 3), np.uint8))
+            m = cv2.dilate(m, np.ones((7, 7), np.uint8))
+            n, lab, st, ce = cv2.connectedComponentsWithStats(m, 8)
+            for i in range(1, n):
+                area = int(st[i, cv2.CC_STAT_AREA])
+                af = area / area_img
+                if af < 0.004:
+                    continue
+                x, y, ww, hh = [int(v) for v in st[i, :4]]
+                cx = float(ce[i][0]) / sw
+                cy = float(ce[i][1]) / sh
+                bottom = (y + hh) / float(sh)
+                top = y / float(sh)
+                aspect = ww / float(max(1, hh))
+                # Tall-ish lower-body silhouette (normal/reverse).  Flat dark
+                # water patches have aspect > 1.3 and are rejected.
+                if (0.018 <= af <= 0.30 and hh >= 0.20 * sh and
+                        aspect <= 1.25 and ww <= 0.55 * sw and
+                        bottom >= 0.62 and top <= 0.58 and
+                        0.40 <= cy <= 0.88):
+                    wt = min(1.4, af / 0.045) * (1.0 if bottom >= 0.72 else 0.7)
+                    if 0.08 <= cx <= 0.49:
+                        scores['normal'] += wt
+                        comp_scores['normal'] += wt
+                        if wt > box_scores['normal']:
+                            box_scores['normal'] = wt
+                            boxes['normal'] = (x / float(sw), top,
+                                               (x + ww) / float(sw),
+                                               max(bottom, 0.96))
+                    elif 0.51 <= cx <= 0.92:
+                        scores['reverse'] += wt
+                        comp_scores['reverse'] += wt
+                        if wt > box_scores['reverse']:
+                            box_scores['reverse'] = wt
+                            boxes['reverse'] = (x / float(sw), top,
+                                                (x + ww) / float(sw),
+                                                max(bottom, 0.96))
+                # Facing: player near upper-left, above the lower-body band.
+                elif (0.006 <= af <= 0.085 and hh >= 0.12 * sh and
+                      aspect <= 2.0 and ww <= 0.45 * sw and
+                      0.08 <= cx <= 0.42 and 0.10 <= cy <= 0.48 and
+                      bottom <= 0.64 and top <= 0.32):
+                    wt = min(1.0, af / 0.018) * 0.9
+                    scores['facing'] += wt
+                    comp_scores['facing'] += wt
+                    if wt > box_scores['facing']:
+                        box_scores['facing'] = wt
+                        boxes['facing'] = (x / float(sw), top,
+                                           (x + ww) / float(sw), bottom)
+
+        # Lower-band dark-mass / edge cues for cases where silhouettes merge
+        # with the landscape (only meaningful when the bands are not saturated).
+        gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.float32)
+
+        def band_stats(x0, x1, y0, y1):
+            xa, xb = int(x0 * sw), int(x1 * sw)
+            ya, yb = int(y0 * sh), int(y1 * sh)
+            reg = gray[ya:yb, xa:xb]
+            rv = V[ya:yb, xa:xb]
+            rs = S[ya:yb, xa:xb]
+            if reg.size == 0:
+                return 0.0, 0.0
+            dark = float(((rv < 88) & (rs < 175)).mean())
+            ed = float(cv2.Canny(reg.astype(np.uint8), 50, 130).mean()) / 255.0
+            return dark, ed
+
+        d_ll, e_ll = band_stats(0.08, 0.45, 0.40, 0.82)
+        d_lr, e_lr = band_stats(0.55, 0.95, 0.40, 0.82)
+        d_ul, e_ul = band_stats(0.12, 0.35, 0.08, 0.55)
+        # Median luminance of lower-left/right also works in very dark scenes
+        # where absolute dark masks are saturated: the big player body makes
+        # its side noticeably darker than the other side; in facing view both
+        # lower bands are similar dark water.
+        m_ll = float(np.median(V[int(0.40 * sh):int(0.82 * sh),
+                                  int(0.08 * sw):int(0.45 * sw)])) if sh > 4 else 0.0
+        m_lr = float(np.median(V[int(0.40 * sh):int(0.82 * sh),
+                                  int(0.55 * sw):int(0.95 * sw)])) if sh > 4 else 0.0
+        bands_saturated = bool(d_ll > 0.86 and d_lr > 0.86)
+        side_norm = d_ll - d_lr * 1.30
+        side_rev = d_lr - d_ll * 1.30
+        if not bands_saturated:
+            if d_ll >= 0.20 and side_norm >= 0.12:
+                scores['normal'] += 1.5 * min(1.0, side_norm / 0.22)
+            if d_lr >= 0.20 and side_rev >= 0.12:
+                scores['reverse'] += 1.5 * min(1.0, side_rev / 0.22)
+            if (max(d_ll, d_lr) < 0.17 and d_ul >= 0.07 and
+                    e_ul >= 0.09 and comp_scores['normal'] < 0.5 and
+                    comp_scores['reverse'] < 0.5):
+                scores['facing'] += 1.3
+            if d_ll > 0.25 and d_lr > 0.25:
+                if e_ll > e_lr * 1.25:
+                    scores['normal'] += 0.7
+                elif e_lr > e_ll * 1.25:
+                    scores['reverse'] += 0.7
+        self.last_view_boxes = {k: tuple(round(float(v), 4) for v in bb)
+                                for k, bb in boxes.items()}
+        self.last_view_scores = {
+            'scores': {k: round(v, 2) for k, v in scores.items()},
+            'components': {k: round(v, 2) for k, v in comp_scores.items()},
+            'bands': {'ll': round(d_ll, 3), 'lr': round(d_lr, 3),
+                      'ul': round(d_ul, 3), 'sat': bands_saturated,
+                      'mll': round(m_ll, 1), 'mlr': round(m_lr, 1)},
+        }
+        # 1) Strong band dominance (bright/moderate scenes).
+        if not bands_saturated:
+            if d_lr >= 0.35 and side_rev >= 0.25:
+                return 'reverse'
+            if d_ll >= 0.35 and side_norm >= 0.20:
+                return 'normal'
+        # 2) Silhouette components.  A lower-body silhouette wins over the
+        # smaller upper-left facing candidate.
+        cn = comp_scores['normal']
+        cr = comp_scores['reverse']
+        cf = comp_scores['facing']
+        if max(cn, cr) >= 0.5:
+            if cn >= cr * 1.10:
+                return 'normal'
+            if cr >= cn * 1.10:
+                return 'reverse'
+            if cf >= max(cn, cr) * 1.05:
+                return 'facing'
+            return 'normal' if cn >= cr else 'reverse'
+        if cf >= 0.5:
+            return 'facing'
+        # 3) No silhouette in a very dark/saturated scene.  Use lower-band
+        # luminance asymmetry: a large player body darkens its side; if both
+        # lower bands are equally dark => no lower body => facing view.
+        if bands_saturated or max(scores.values()) < 0.5:
+            # Both lower bands very dark (night water) => no lower-body
+            # silhouette => facing view.  Only use luminance asymmetry when
+            # at least one side is actually lit (not both near-black water).
+            if max(m_ll, m_lr) < 24.0:
+                return 'facing'
+            if m_ll > 0 and m_lr > 0:
+                if m_lr >= m_ll * 1.28 and (m_lr - m_ll) >= 4.0:
+                    return 'normal'
+                if m_ll >= m_lr * 1.28 and (m_ll - m_lr) >= 4.0:
+                    return 'reverse'
+            if bands_saturated:
+                return 'facing'
+        best = max(scores, key=lambda k: scores[k])
+        if scores[best] >= 0.5:
+            return best
+        if getattr(self, 'active_view', None) in self.VIEW_ZONES:
+            return self.active_view
+        return 'normal'
 
     def learn_appearance(self, frame):
         """Learn the lure/bobber appearance while it hangs on the rod (WAITING).
@@ -979,6 +1249,7 @@ class BobberTracker:
         small = frame if ds == 1.0 else cv2.resize(frame, None, fx=ds, fy=ds, interpolation=cv2.INTER_AREA)
         sh, sw = small.shape[:2]
         view_guess = self._classify_waiting_view(small)
+        self._stable_view = view_guess
         hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
         gray_s = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
         maxc = small.max(axis=2); minc = small.min(axis=2)
@@ -1184,6 +1455,7 @@ class BobberTracker:
         }
         if self.auto_roi:
             self.roi = landing_roi
+        self.active_view = view
         return True
 
     def reset(self):
@@ -1193,6 +1465,17 @@ class BobberTracker:
         self.lock_radius = 45
         self.active_view = None
         self._cross_last = None
+        _av = (self.appearance or {}).get('view') if getattr(self, 'appearance', None) else None
+        if _av in self.VIEW_ZONES:
+            self._stable_view = _av
+        elif not hasattr(self, '_stable_view'):
+            self._stable_view = None
+        self._view_candidate = None
+        self._view_candidate_count = 0
+        self._view_candidate_since = 0.0
+        self._view_candidate_last = 0.0
+        self.last_view_boxes = {}
+        self.water_ref_postcast = False
         self.baseline = None
         self.miss_frames = 0
         self.seen_frames = 0
@@ -1205,6 +1488,9 @@ class BobberTracker:
         self.template_R = 45
         self.baseline_corr = None
         self.search_buf = 6
+        self._lock_need_frames = 6
+        self._view_switch_last = None
+        self._view_switch_stack = []
         self.search_start_time = 0.0
         # Seconds to ignore after BOBBERING starts.  Default 0: the game shows
         # E) 开始卷线 only once the bobber is already sitting stably in water,
@@ -1544,7 +1830,11 @@ class BobberTracker:
         self.lock_scale = ds
         self.active_view = view
         if view in self.VIEW_ZONES:
+            self._stable_view = view
             self.roi = self.VIEW_ZONES[view]
+            if self.appearance is not None:
+                self.appearance['view'] = view
+                self.appearance['landing_roi'] = self.roi
         self._smooth_pos = None
         self._bright_last = None
         self._cross_last = None
@@ -1573,6 +1863,52 @@ class BobberTracker:
         self.model_hit_streak = 0
         self.disappear_frames = 0
         self.disappear_since = 0.0
+
+    def _drop_lock_for_reacquire(self, small, now):
+        """Drop a stale/invalid lock and restart acquisition in current ROI."""
+        self.locked = None
+        self.lock_method = ''
+        self.stable_spot_info = None
+        self.last_diff_debug = None
+        self.last_diff_info = None
+        self.water_ref = None
+        self.precast_stack = []
+        self.water_ref_postcast = False
+        self.template = None
+        self.baseline = None
+        self.baseline_corr = None
+        self.miss_frames = 0
+        self.seen_frames = 0
+        self.miss_counts = []
+        self.baseline_water_diff = None
+        self.baseline_color_diff = None
+        self.recent_water_diff = []
+        self.recent_color_diff = []
+        self.miss_water = []
+        self.miss_color = []
+        self.miss_probs = []
+        self.locked_water_diff = None
+        self.model_base = None
+        self.model_base_samples = []
+        self.patch_history = []
+        self.prob_history = []
+        self.model_hit_streak = 0
+        self.disappear_frames = 0
+        self.disappear_since = None
+        self.last_model_ref = None
+        self.last_model_patch = None
+        self.last_model_stats = None
+        self.last_model_base = None
+        self.last_model_tex = None
+        self.last_model_prob = None
+        self.last_model_hold = 0.0
+        self.last_model_active = False
+        self._smooth_pos = None
+        self._bright_last = None
+        self._water_last = None
+        self.stack = [small.copy()] if small is not None else []
+        self.search_start_time = now
+        self._lock_need_frames = min(3, self.search_buf)
 
     def _diff_lock(self, stack, ds):
         """Locate the new compact anomaly after casting using pre-cast water ref.
@@ -2107,6 +2443,22 @@ class BobberTracker:
         ds = min(1.0, self.search_width / float(w))
         small = frame if ds == 1.0 else cv2.resize(frame, None, fx=ds, fy=ds, interpolation=cv2.INTER_AREA)
         gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+        raw_view_now = self._classify_waiting_view(small)
+        cur_view_now = self._stabilize_view(raw_view_now, now)
+
+        # Hard invariant: a locked point must lie inside the current view ROI.
+        # If a view switch (or any path) left a stale lock outside the ROI,
+        # drop it immediately and re-acquire inside the new ROI.
+        if self.locked is not None:
+            _bx0, _by0, _bx1, _by1 = self.roi
+            _sh, _sw = gray.shape[:2]
+            _lx, _ly = self.locked
+            if not (_bx0 * _sw - 18 <= _lx <= _bx1 * _sw + 18 and
+                    _by0 * _sh - 18 <= _ly <= _by1 * _sh + 18):
+                self._drop_lock_for_reacquire(small, now)
+                return {'state': 'searching', 'bite': False, 'count': 0,
+                        'locked': None, 'hits': 1,
+                        'view_switch': cur_view_now}
 
         if self.locked is None:
             # --- lock acquisition: temporal voting over a few frames ---
@@ -2117,6 +2469,47 @@ class BobberTracker:
             # median image can blur a bobbing bobber while leaving static rocks.
             if self.search_start_time == 0.0:
                 self.search_start_time = now
+            # Keep the view ROI synchronized with the current camera view while
+            # acquiring/re-acquiring (e.g. player switched view just before cast).
+            try:
+                app_view = (self.appearance or {}).get('view')
+                roi_view = None
+                for _vv, _rr in self.VIEW_ZONES.items():
+                    if all(abs(_rr[i] - self.roi[i]) < 0.01 for i in range(4)):
+                        roi_view = _vv
+                        break
+                known_view = (getattr(self, 'active_view', None) or
+                              app_view or roi_view or 'normal')
+                if cur_view_now != known_view:
+                    lastv = getattr(self, '_view_switch_last', None)
+                    if (lastv is not None and lastv[0] == cur_view_now and
+                            now - lastv[1] <= 0.8):
+                        vstreak = lastv[2] + 1
+                    else:
+                        vstreak = 1
+                    self._view_switch_last = (cur_view_now, now, vstreak)
+                    if vstreak >= 2:
+                        self.active_view = cur_view_now
+                        self.roi = self.VIEW_ZONES[cur_view_now]
+                        if self.appearance is not None:
+                            self.appearance['view'] = cur_view_now
+                            self.appearance['landing_roi'] = self.roi
+                        # Camera changed after pre-cast reference -> invalidate it.
+                        self.water_ref = None
+                        self.precast_stack = []
+                        self.stack = []
+                        self.search_start_time = now
+                        self.last_diff_debug = None
+                        self.last_diff_info = None
+                        self._lock_need_frames = min(3, self.search_buf)
+                        self._view_switch_last = None
+                        self._view_switch_stack = []
+                else:
+                    self._view_switch_last = None
+                    if getattr(self, 'active_view', None) is None:
+                        self.active_view = cur_view_now
+            except Exception:
+                pass
             self.roi_expand_stage = 0
             # Wait for the bobber to actually land: the game shows the reeling
             # prompt before the line/bobber finishes flying, and cast-animation
@@ -2131,7 +2524,9 @@ class BobberTracker:
             self.stack.append(small.copy())
             if len(self.stack) > self.search_buf:
                 self.stack.pop(0)
-            if len(self.stack) >= self.search_buf:
+            need_buf = max(2, int(getattr(self, '_lock_need_frames',
+                                          self.search_buf)))
+            if len(self.stack) >= need_buf:
                 # First: locate the stable in-water bobber directly from the
                 # frames recorded right after E) 开始卷线 appears.
                 self.stable_spot_info = None
@@ -2185,6 +2580,16 @@ class BobberTracker:
                         tlock = self._bright_lock(self.stack)
                     if tlock is None:
                         tlock = self._diff_lock(self.stack, ds)
+                if tlock is not None:
+                    x, y = tlock
+                    # Reject candidates outside the active view ROI.
+                    _rx0, _ry0, _rx1, _ry1 = self.roi
+                    _sh, _sw = gray.shape[:2]
+                    if not (_rx0 * _sw - 14 <= x <= _rx1 * _sw + 14 and
+                            _ry0 * _sh - 14 <= y <= _ry1 * _sh + 14):
+                        tlock = None
+                        self.lock_method = ''
+                        self.stable_spot_info = None
                 if tlock is not None:
                     x, y = tlock
                     self.locked = (float(x), float(y))
@@ -2400,7 +2805,7 @@ class BobberTracker:
                         _r[1] * 720 <= by <= _r[3] * 720):
                     active_view = _v; break
             self.active_view = active_view
-        cur_view = self._classify_waiting_view(small)
+        cur_view = cur_view_now
         if cur_view != active_view:
             lastv = getattr(self, '_view_switch_last', None)
             if lastv is not None and lastv[0] == cur_view and now - lastv[1] <= 0.8:
@@ -2408,14 +2813,89 @@ class BobberTracker:
             else:
                 vstreak = 1
             self._view_switch_last = (cur_view, now, vstreak)
+            self._view_switch_stack.append(small.copy())
+            if len(self._view_switch_stack) > 3:
+                self._view_switch_stack = self._view_switch_stack[-3:]
             if vstreak >= 2:
-                cands = self._water_bobber(small, self.VIEW_ZONES[cur_view])
-                if cands and cands[0][0] >= 60.0:
-                    self._reanchor(cands[0][1], cands[0][2], cur_view, gray, ds)
-                    bx, by = self.locked
-                    active_view = cur_view
+                # View switched during BOBBERING: switch ROI immediately and
+                # re-lock the bobber in the new view's landing zone.  The old
+                # lock is NEVER kept outside the new ROI.
+                new_roi = self.VIEW_ZONES[cur_view]
+                self.active_view = cur_view
+                self.roi = new_roi
+                if self.appearance is not None:
+                    self.appearance['view'] = cur_view
+                    self.appearance['landing_roi'] = new_roi
+                self.water_ref = None
+                self.precast_stack = []
+                self.last_diff_info = None
+                self.last_diff_debug = None
+                self.stable_spot_info = None
+                self._smooth_pos = None
+                self._bright_last = None
+                self._water_last = None
+                self._view_switch_last = None
+                stack_use = list(self._view_switch_stack) or [small.copy()]
+                # Try direct stable-spot detection in the new view first.
+                try:
+                    self.lock_method = ''
+                    tlock = self._stable_spot_lock(stack_use, ds)
+                except Exception:
+                    tlock = None
+                cand_xy = None
+                cand_method = ''
+                if tlock is not None:
+                    cand_xy = tlock
+                    cand_method = 'stable_spot'
+                if cand_xy is None:
+                    try:
+                        wc = self._water_bobber(small, new_roi)
+                    except Exception:
+                        wc = []
+                    if wc and wc[0][0] >= 45.0:
+                        cand_xy = (wc[0][1], wc[0][2])
+                        cand_method = 'water_view_relock'
+                if cand_xy is None:
+                    try:
+                        bc = self._bright_bobber(small)
+                    except Exception:
+                        bc = []
+                    if bc and bc[0][0] >= 95.0:
+                        cand_xy = (bc[0][1], bc[0][2])
+                        cand_method = 'bright_view_relock'
+                self._view_switch_stack = []
+                if cand_xy is not None:
+                    self._reanchor(cand_xy[0], cand_xy[1], cur_view,
+                                   gray, ds)
+                    self._lock_need_frames = self.search_buf
+                    self.lock_method = cand_method
+                    if cand_method.startswith('water') or \
+                            cand_method.startswith('bright'):
+                        # _reanchor reset lock_method info; keep label
+                        self.lock_method = cand_method
+                    lx_, ly_ = self.locked
+                    return {'state': 'locked', 'bite': False, 'count': 0,
+                            'baseline': None, 'miss_frames': 0, 'corr': 0.0,
+                            'water_diff': None, 'water_corr': None,
+                            'color_diff': None, 'prob': None,
+                            'model_hit': False, 'hold': 0.0,
+                            'tex_avg': None, 'wd_ratio': None,
+                            'peak_ratio': None,
+                            'x': lx_ / self.lock_scale,
+                            'y': ly_ / self.lock_scale,
+                            'view_relocked': cur_view,
+                            'lock_method': self.lock_method}
+                # No candidate yet: drop old lock and re-acquire in new ROI.
+                self.locked = None
+                self.stack = [small.copy()]
+                self.search_start_time = now
+                self._lock_need_frames = min(3, self.search_buf)
+                self.lock_method = ''
+                return {'state': 'searching', 'bite': False, 'count': 0,
+                        'locked': None, 'hits': 1, 'view_switch': cur_view}
         else:
             self._view_switch_last = None
+            self._view_switch_stack = []
         # Same-view dark-red-water drift tracking (reverse/facing views).
         if active_view in ('reverse', 'facing'):
             wcand2 = self._water_bobber(small, self.roi)
@@ -2509,6 +2989,13 @@ class BobberTracker:
         bg_c = float(np.median(chroma2[ring])) if ring.any() else float(np.median(chroma2))
         thr_ch = max(10.0, bg_c + 15.0)
         color_count = int(np.count_nonzero(chroma2[disk] > thr_ch))
+
+        # After a V-switch the old-view pre-cast reference was dropped.  Build
+        # an in-painted post-cast reference so the model view keeps showing
+        # REF/CURRENT/history (model decision is disabled for this synthetic
+        # reference; colour disappearance / rules still detect the bite).
+        if self.water_ref is None and self.locked is not None:
+            self._ensure_postcast_reference(small)
 
         # --- Water-reference check (pre-cast water vs current patch) ---
         # When the fish pulls the bobber completely under, the water surface at
@@ -2727,8 +3214,18 @@ class BobberTracker:
                        (not chroma_reliable and
                         now - self.lock_time >= 1.0))
         color_ok_eff = bool(color_ok) if chroma_reliable else True
-        base_ok = bool(seen_ok and self.miss_frames >= 2 and water_ok and
-                       color_ok_eff and corr_low)
+        # Colour-disappearance rule: on many fish/bobber combinations the
+        # bobber's painted pixels vanish completely for several consecutive
+        # frames (miss_frames >= 3) while the pre-cast water reference differs
+        # because of waves/lighting (water_diff stays high), and the tiny model
+        # may also stay below its texture threshold.  Sustained colour removal
+        # is already strong evidence of a real bite and must not require
+        # water-reference agreement.
+        color_gone = bool(chroma_reliable and self.miss_frames >= 3 and
+                          len(self.miss_counts) >= 2 and color_ok and seen_ok)
+        base_ok = bool(seen_ok and self.miss_frames >= 2 and
+                       color_ok_eff and
+                       ((water_ok and corr_low) or color_gone))
         # Reference-return rule: works even when colour presence never dropped
         # (bright/neutral bobber).  Requires two frames matching pre-cast water
         # + low template correlation, so a still-visible bobbing bobber cannot
@@ -2761,6 +3258,8 @@ class BobberTracker:
         self.last_model_active = active
         model_enabled = bool(self.bite_model is not None and self.water_ref is not None
                              and self.water_ref.shape[:2] == small.shape[:2])
+        model_decision_enabled = bool(
+            model_enabled and not getattr(self, 'water_ref_postcast', False))
         # A real bite must remove the bobber, not merely make the tiny model
         # nervous: require >=2 missing frames + water-reference agreement so
         # E is not pressed before the fish actually pulls the bobber under.
@@ -2768,13 +3267,13 @@ class BobberTracker:
             ref_gone or
             ((not present) and self.miss_frames >= 2 and water_ok and
              (corr_low or (self.baseline >= 8 and color_ok))))
-        model_ok = bool(model_enabled and self.model_base is not None and
+        model_ok = bool(model_decision_enabled and self.model_base is not None and
                         self.disappear_frames >= 2 and hold_s >= 0.12 and
                         disappeared_ok)
         # Otherwise fall back to the rule detector even when the model is
         # loaded: some bobbers/scenes are rejected by the tiny model, and the
         # rule path is what catches those real bites.
-        bite = bool((model_ok or rule_ok) if model_enabled else rule_ok)
+        bite = bool((model_ok or rule_ok) if model_decision_enabled else rule_ok)
         if bite:
             self.triggered = True
         return {'state': 'locked', 'bite': bite, 'count': color_count,

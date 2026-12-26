@@ -28,6 +28,8 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
+from ctypes import wintypes
 import json
 import math
 import os
@@ -552,7 +554,10 @@ def _draw_model_view(bobber, state, now, frame_no):
     canvas[80:380, 20:320] = p_ref
     canvas[80:380, 340:640] = p_cur
     canvas[80:380, 660:960] = p_dif
-    for x, txt in [(20, 'REF R (pre-cast water)'), (340, 'CURRENT C (center disk only)'),
+    ref_lbl = ('REF R (post-cast water est.)'
+               if getattr(bobber, 'water_ref_postcast', False)
+               else 'REF R (pre-cast water)')
+    for x, txt in [(20, ref_lbl), (340, 'CURRENT C (center disk only)'),
                    (660, '|C - R| x4 (model residual)')]:
         cv2.putText(canvas, txt, (x, 405), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
                     (0, 255, 255), 1, cv2.LINE_AA)
@@ -648,6 +653,658 @@ def _dial_ring_coverage(frame, cx, cy, r, n=90):
         if found:
             ok += 1
     return ok / float(max(1, valid))
+
+
+def _draw_live_preview(frame, state, prompts, dial, fish, ball, binfo,
+                       bobber, bait_name, now, frame_no, play_mode=None,
+                       vanilla_sector=None, fast_rect=None):
+    """Compact always-on live preview: recognition overlay + model view."""
+    W, H = 1080, 370
+    canvas = np.full((H, W, 3), 16, dtype=np.uint8)
+    lx, ly, lw, lh = 10, 10, 640, 360
+    sh, sw = frame.shape[:2]
+    s = min(lw / float(max(1, sw)), lh / float(max(1, sh)))
+    nw = max(1, int(round(sw * s)))
+    nh = max(1, int(round(sh * s)))
+    small = cv2.resize(frame, (nw, nh), interpolation=cv2.INTER_AREA)
+    ox = lx + (lw - nw) // 2
+    oy = ly + (lh - nh) // 2
+    canvas[oy:oy + nh, ox:ox + nw] = small
+    regx, regy = (fast_rect[0], fast_rect[1]) if fast_rect else (0, 0)
+
+    def mp(x, y):
+        return (ox + int(round((float(x) - regx) * s)),
+                oy + int(round((float(y) - regy) * s)))
+
+    view_show = None
+    if bobber is not None:
+        view_show = (getattr(bobber, 'active_view', None) or
+                     (bobber.appearance or {}).get('view') or
+                     getattr(bobber, 'forced_view', None))
+
+    if not fast_rect and bobber is not None and getattr(bobber, 'roi', None):
+        try:
+            r0, r1, r2, r3 = bobber.roi
+            cv2.rectangle(canvas, mp(r0 * sw, r1 * sh), mp(r2 * sw, r3 * sh),
+                          (0, 255, 0), 1)
+        except Exception:
+            pass
+    # Real-time player character bounding box (player-position view check).
+    if not fast_rect and bobber is not None:
+        try:
+            v_now = view_show or 'normal'
+            lb = (getattr(bobber, 'last_view_boxes', None) or {}).get(v_now)
+            src_txt = 'player'
+            if lb is None:
+                lb = getattr(bobber, 'PLAYER_PRIORS', {}).get(v_now)
+                src_txt = 'player(est)'
+            if lb is not None:
+                p0 = mp(lb[0] * sw, lb[1] * sh)
+                p1 = mp(lb[2] * sw, lb[3] * sh)
+                cv2.rectangle(canvas, p0, p1, (0, 165, 255), 2)
+                # corner ticks for clarity
+                cv2.rectangle(canvas, p0, (min(p1[0], p0[0] + 14), p0[1]),
+                              (0, 165, 255), 2)
+                cv2.putText(canvas,
+                            '%s %s' % (src_txt, v_now),
+                            (p0[0] + 2, max(18, p0[1] - 5)),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.40,
+                            (0, 165, 255), 1, cv2.LINE_AA)
+                cv2.circle(canvas, ((p0[0] + p1[0]) // 2,
+                                    max(p0[1], min(p1[1], (p0[1] + p1[1]) // 2))),
+                           3, (0, 165, 255), 1)
+        except Exception:
+            pass
+    if binfo and binfo.get('state') == 'locked':
+        try:
+            bx_, by_ = binfo.get('x', 0), binfo.get('y', 0)
+            show_lock = True
+            if (not fast_rect and bobber is not None and
+                    getattr(bobber, 'roi', None)):
+                r_ = bobber.roi
+                nx_ = float(bx_) / max(1.0, float(sw))
+                ny_ = float(by_) / max(1.0, float(sh))
+                show_lock = (r_[0] - 0.025 <= nx_ <= r_[2] + 0.025 and
+                             r_[1] - 0.025 <= ny_ <= r_[3] + 0.025)
+            if show_lock:
+                lxp, lyp = mp(bx_, by_)
+                cv2.circle(canvas, (lxp, lyp), 9, (0, 255, 0), 2)
+                cv2.drawMarker(canvas, (lxp, lyp), (0, 255, 0),
+                               cv2.MARKER_CROSS, 18, 2)
+        except Exception:
+            pass
+    if dial is not None:
+        try:
+            c = mp(dial['cx'], dial['cy'])
+            r = max(3, int(round(dial['r'] * s)))
+            cv2.circle(canvas, c, r, (0, 255, 0), 2)
+            cv2.drawMarker(canvas, c, (0, 255, 0), cv2.MARKER_CROSS, 14, 2)
+            if fish is not None:
+                fp = mp(fish['x'], fish['y'])
+                cv2.circle(canvas, fp, 8, (255, 0, 255), 2)
+                cv2.putText(canvas, 'fish %.0f p=%.2f' % (
+                    fish.get('angle_deg', 0.0), fish.get('progress', 0.0)),
+                    (fp[0] + 10, fp[1] - 6), cv2.FONT_HERSHEY_SIMPLEX,
+                    0.40, (255, 0, 255), 1, cv2.LINE_AA)
+            if ball is not None:
+                bp = mp(ball['x'], ball['y'])
+                cv2.circle(canvas, bp, 7, (255, 255, 0), 2)
+            if vanilla_sector is not None and play_mode == 'vanilla':
+                ang = math.radians(vanilla_sector.get('center_deg', 0.0))
+                ep = (int(round(c[0] + r * math.cos(ang))),
+                      int(round(c[1] + r * math.sin(ang))))
+                cv2.line(canvas, c, ep, (0, 165, 255), 2)
+                cv2.putText(canvas, 'vanilla wedge %.0f' %
+                            vanilla_sector.get('center_deg', 0.0),
+                            (c[0] + 8, c[1] + r + 16),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.40,
+                            (0, 165, 255), 1, cv2.LINE_AA)
+        except Exception:
+            pass
+    pr = prompts or {}
+    dbg = getattr(bobber, 'last_diff_debug', None) or {}
+    ssp = dbg.get('stable_spot') or {}
+    cl = dbg.get('cluster') or {}
+    pscore = ssp.get('patch', cl.get('patch', 0.0))
+    lines = [
+        'STATE: %s   frame=%d   mode=%s   VIEW=%s' % (
+            state, frame_no, play_mode or 'auto', view_show or '?'),
+        'PROMPT cast=%.2f reel=%.2f   BAIT: %s' % (
+            pr.get('cast_score', 0.0), pr.get('reel_score', 0.0),
+            bait_name or '-'),
+    ]
+    if binfo:
+        if binfo.get('state') == 'locked':
+            lines.append('LOCK (%d,%d) color=%s corr=%.2f %s' % (
+                binfo.get('x', 0), binfo.get('y', 0),
+                binfo.get('count', 0), binfo.get('corr', 0.0),
+                getattr(bobber, 'lock_method', '') or ''))
+        else:
+            lines.append('BOB: searching hits=%s' % binfo.get('hits', 0))
+    if dial is not None:
+        lines.append('DIAL r=%.0f  FISH %s  BALL %s' % (
+            dial.get('r', 0.0),
+            ('%.1f°/%.2f' % (fish.get('angle_deg', 0.0),
+                             fish.get('progress', 0.0))) if fish else '-',
+            ('%.1f°' % ball.get('angle_deg', 0.0)) if ball else '-'))
+    overlay_h = 14 + 17 * len(lines)
+    overlay = canvas.copy()
+    cv2.rectangle(overlay, (lx + 4, ly + 4),
+                  (lx + 4 + 625, ly + 4 + overlay_h), (0, 0, 0), -1)
+    cv2.addWeighted(overlay, 0.62, canvas, 0.38, 0, canvas)
+    ytxt = ly + 20
+    for i, ln in enumerate(lines):
+        cv2.putText(canvas, ln, (lx + 10, ytxt), cv2.FONT_HERSHEY_SIMPLEX,
+                    0.43, (0, 255, 255) if i == 0 else (230, 230, 230),
+                    1, cv2.LINE_AA)
+        ytxt += 17
+    cv2.rectangle(canvas, (lx, ly), (lx + lw, ly + lh), (70, 70, 70), 1)
+    # Right side: exact bite model view (center disk + history).
+    mx, my, mw, mh = 660, 10, 410, 231
+    try:
+        mv = _draw_model_view(bobber, state, now, frame_no)
+        canvas[my:my + mh, mx:mx + mw] = cv2.resize(
+            mv, (mw, mh), interpolation=cv2.INTER_AREA)
+    except Exception:
+        cv2.putText(canvas, 'MODEL VIEW unavailable', (mx + 10, my + 30),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 180, 255), 1)
+    cv2.rectangle(canvas, (mx, my), (mx + mw, my + mh), (0, 180, 0), 1)
+    ml = []
+    if binfo and binfo.get('state') == 'locked':
+        def _f(v):
+            return ('%.2f' % v) if v is not None else '-'
+        ml.append('MODEL  prob=%s  tx=%s  hold=%.2fs  hit=%s' % (
+            _f(binfo.get('prob')), _f(binfo.get('tex_avg')),
+            float(binfo.get('hold', 0.0) or 0.0),
+            bool(binfo.get('model_hit'))))
+        ml.append('WD=%s  CD=%s  corr=%.2f  miss=%s' % (
+            _f(binfo.get('water_diff')), _f(binfo.get('color_diff')),
+            float(binfo.get('corr', 0.0) or 0.0),
+            binfo.get('miss_frames', 0)))
+    else:
+        ml.append('MODEL  waiting for locked bobber...')
+    vnames = '+'.join(cl.get('names') or []) or \
+        ('stable_spot' if ssp else '-')
+    if len(vnames) > 30:
+        vnames = vnames[:27] + '...'
+    ml.append('PATCH=%.1f  VOTE=%s  %s' % (
+        float(pscore or 0.0), vnames,
+        'combined' if ssp.get('combined') else
+        ('stable_spot' if ssp else ('vote' if cl else '-'))))
+    ml.append('LOCK METHOD: %s' % (
+        getattr(bobber, 'lock_method', '') or '-'))
+    yy = my + mh + 22
+    for ln in ml:
+        cv2.putText(canvas, ln, (mx + 2, yy), cv2.FONT_HERSHEY_SIMPLEX,
+                    0.42, (235, 235, 235), 1, cv2.LINE_AA)
+        yy += 22
+    # Clickable SNAPSHOT tab button in the top-right corner.
+    cv2.rectangle(canvas, (W - 152, 6), (W - 8, 32), (0, 120, 120), -1)
+    cv2.putText(canvas, 'SNAPSHOT', (W - 141, 25),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.46, (255, 255, 255), 1,
+                cv2.LINE_AA)
+    return canvas
+
+
+class _BITMAPINFOHEADER(ctypes.Structure):
+    _fields_ = [
+        ('biSize', wintypes.DWORD), ('biWidth', wintypes.LONG),
+        ('biHeight', wintypes.LONG), ('biPlanes', wintypes.WORD),
+        ('biBitCount', wintypes.WORD), ('biCompression', wintypes.DWORD),
+        ('biSizeImage', wintypes.DWORD), ('biXPelsPerMeter', wintypes.LONG),
+        ('biYPelsPerMeter', wintypes.LONG), ('biClrUsed', wintypes.DWORD),
+        ('biClrImportant', wintypes.DWORD)]
+
+
+class _BITMAPINFO(ctypes.Structure):
+    _fields_ = [('bmiHeader', _BITMAPINFOHEADER),
+                ('bmiColors', wintypes.DWORD * 3)]
+
+
+_WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND,
+                              wintypes.UINT, ctypes.c_size_t,
+                              ctypes.c_ssize_t)
+
+
+class _WNDCLASSEXW(ctypes.Structure):
+    _fields_ = [
+        ('cbSize', wintypes.UINT), ('style', wintypes.UINT),
+        ('lpfnWndProc', _WNDPROC), ('cbClsExtra', ctypes.c_int),
+        ('cbWndExtra', ctypes.c_int), ('hInstance', wintypes.HINSTANCE),
+        ('hIcon', wintypes.HICON), ('hCursor', wintypes.HANDLE),
+        ('hbrBackground', wintypes.HBRUSH),
+        ('lpszMenuName', wintypes.LPCWSTR),
+        ('lpszClassName', wintypes.LPCWSTR), ('hIconSm', wintypes.HICON)]
+
+
+class _RECT(ctypes.Structure):
+    _fields_ = [('left', wintypes.LONG), ('top', wintypes.LONG),
+                ('right', wintypes.LONG), ('bottom', wintypes.LONG)]
+
+
+class _MSG(ctypes.Structure):
+    _fields_ = [('hwnd', wintypes.HWND), ('message', wintypes.UINT),
+                ('wParam', ctypes.c_size_t), ('lParam', ctypes.c_ssize_t),
+                ('time', wintypes.DWORD),
+                ('pt', wintypes.POINT)]
+
+
+class LivePreview:
+    """Always-on-top, non-activating live preview window.
+
+    Uses a native Win32 window (GDI StretchDIBits) instead of OpenCV highgui,
+    because the bundled/opencv-python-headless builds may not implement
+    cv2.namedWindow/imshow.
+    """
+
+    def __init__(self, game_hwnd=None, enabled=True,
+                 title='Automated Fishing - Live Preview', mode='live'):
+        self.title = title
+        self.game_hwnd = game_hwnd
+        self.enabled = bool(enabled)
+        self.mode = mode if mode in ('live', 'snapshot') else 'live'
+        self._img = None
+        self._hwnd = None
+        self._wndproc = None
+        self._clean_bg = None
+        self._class_name = 'AutomatedFishingPreview_%d' % os.getpid()
+        self._thread = None
+        self._ready = threading.Event()
+        self._stop = threading.Event()
+        self._dirty = False
+        self._img_lock = threading.Lock()
+        try:
+            self.user32 = ctypes.WinDLL('user32', use_last_error=True)
+            self.gdi32 = ctypes.WinDLL('gdi32', use_last_error=True)
+            self.kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+            self.user32.DefWindowProcW.restype = ctypes.c_ssize_t
+            self.user32.DefWindowProcW.argtypes = [
+                wintypes.HWND, wintypes.UINT, ctypes.c_size_t,
+                ctypes.c_ssize_t]
+            self.user32.CreateWindowExW.restype = wintypes.HWND
+            self.user32.CreateWindowExW.argtypes = [
+                wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR,
+                wintypes.DWORD, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                ctypes.c_int, wintypes.HWND, wintypes.HMENU,
+                wintypes.HINSTANCE, ctypes.c_void_p]
+            self.user32.RegisterClassExW.restype = wintypes.ATOM
+            self.user32.RegisterClassExW.argtypes = [
+                ctypes.POINTER(_WNDCLASSEXW)]
+            self.kernel32.GetModuleHandleW.restype = wintypes.HINSTANCE
+            self.user32.LoadCursorW.restype = wintypes.HANDLE
+            self.gdi32.GetStockObject.restype = wintypes.HANDLE
+            self.gdi32.StretchDIBits.restype = ctypes.c_int
+            self.gdi32.StretchDIBits.argtypes = [
+                wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                ctypes.c_int, ctypes.c_void_p,
+                ctypes.POINTER(_BITMAPINFO), wintypes.UINT, wintypes.DWORD]
+            self.user32.GetDC.restype = wintypes.HDC
+            self.user32.GetDC.argtypes = [wintypes.HWND]
+            self.user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+            self.user32.GetClientRect.argtypes = [
+                wintypes.HWND, ctypes.POINTER(_RECT)]
+            self.user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+            self.user32.GetWindowRect.argtypes = [
+                wintypes.HWND, ctypes.POINTER(_RECT)]
+            self.user32.DestroyWindow.argtypes = [wintypes.HWND]
+            self.user32.DestroyWindow.restype = wintypes.BOOL
+            self.user32.PostMessageW.argtypes = [
+                wintypes.HWND, wintypes.UINT, ctypes.c_size_t,
+                ctypes.c_ssize_t]
+            self.user32.PostMessageW.restype = wintypes.BOOL
+            self.user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+            self.user32.SetForegroundWindow.restype = wintypes.BOOL
+            self.user32.GetForegroundWindow.restype = wintypes.HWND
+            self.user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+            self.user32.GetAsyncKeyState.restype = ctypes.c_short
+            self.gdi32.PatBlt.argtypes = [
+                wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                ctypes.c_int, wintypes.DWORD]
+            self.gdi32.PatBlt.restype = wintypes.BOOL
+            self.user32.SetWindowPos.argtypes = [
+                wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+                ctypes.c_int, ctypes.c_int, wintypes.UINT]
+            self.user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+            self.user32.GetSystemMetrics.restype = ctypes.c_int
+            self.user32.PeekMessageW.argtypes = [
+                ctypes.POINTER(_MSG), wintypes.HWND, wintypes.UINT,
+                wintypes.UINT, wintypes.UINT]
+            self.user32.TranslateMessage.argtypes = [
+                ctypes.POINTER(_MSG)]
+            self.user32.DispatchMessageW.argtypes = [
+                ctypes.POINTER(_MSG)]
+            self.user32.ValidateRect.argtypes = [
+                wintypes.HWND, ctypes.c_void_p]
+        except Exception as ex:
+            print('实时预览初始化失败:', ex)
+            self.enabled = False
+
+    def _draw(self, hwnd):
+        if not hwnd or self._img is None:
+            return
+        try:
+            rc = _RECT()
+            if not self.user32.GetClientRect(hwnd, ctypes.byref(rc)):
+                return
+            cw = max(1, rc.right - rc.left)
+            ch = max(1, rc.bottom - rc.top)
+            hdc = self.user32.GetDC(hwnd)
+            if not hdc:
+                return
+            self.gdi32.PatBlt(hdc, 0, 0, cw, ch, 0x00FF0062)
+            arr = np.ascontiguousarray(self._img)
+            ah, aw = arr.shape[:2]
+            stride = (aw * 3 + 3) & ~3
+            if stride == aw * 3:
+                buf = arr
+            else:
+                buf = np.zeros((ah, stride), dtype=np.uint8)
+                buf[:, :aw * 3] = arr.reshape(ah, aw * 3)
+                buf = np.ascontiguousarray(buf)
+            bmi = _BITMAPINFO()
+            bmi.bmiHeader.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
+            bmi.bmiHeader.biWidth = aw
+            bmi.bmiHeader.biHeight = -ah
+            bmi.bmiHeader.biPlanes = 1
+            bmi.bmiHeader.biBitCount = 24
+            bmi.bmiHeader.biCompression = 0
+            bmi.bmiHeader.biSizeImage = stride * ah
+            self.gdi32.StretchDIBits(
+                hdc, 0, 0, cw, ch, 0, 0, aw, ah,
+                ctypes.cast(buf.ctypes.data, ctypes.c_void_p),
+                ctypes.byref(bmi), 0, 0x00CC0020)
+            self.user32.ReleaseDC(hwnd, hdc)
+        except Exception:
+            pass
+
+    def _geometry(self):
+        """Pick a window rectangle: outside game client if possible, else
+        top-right of a fullscreen game (safe non-HUD corner)."""
+        sw = max(640, self.user32.GetSystemMetrics(0))
+        sh = max(480, self.user32.GetSystemMetrics(1))
+        snap = (self.mode == 'snapshot')
+        cw = ch = cx = cy = 0
+        if self.game_hwnd:
+            try:
+                cw, ch, cx, cy = get_client_geometry(self.game_hwnd)
+            except Exception:
+                cw = ch = cx = cy = 0
+        aspect = (1080.0 / 1188.0) if snap else (1080.0 / 370.0)
+        max_inner_w = 900 if snap else 1080
+        if cw > 0 and ch > 0 and (sw - (cx + cw) >= 720 or cx >= 720):
+            right = sw - (cx + cw)
+            side_left = cx >= 720 and right < 720
+            avail = (cx - 8) if side_left else (right - 8)
+            inner_w = min(max_inner_w, max(160, avail - 16))
+            inner_h = max(120, int(round(inner_w / aspect)))
+            if inner_h + 39 > sh - 20:
+                inner_h = max(120, sh - 60)
+                inner_w = max(160, int(round(inner_h * aspect)))
+            outer_w, outer_h = inner_w + 16, inner_h + 39
+            x = max(0, cx - outer_w - 8) if side_left else \
+                min(sw - outer_w, cx + cw + 8)
+            y = min(max(0, cy), max(0, sh - outer_h))
+            return x, y, outer_w, outer_h
+        if snap:
+            # Keep the overlay above the dial/bobber/prompt bands: at most
+            # ~43% of the game client height, right of the top-left reward ROI.
+            max_h = max(160, int(sh * 0.50))
+            if cw > 0 and ch > 0:
+                # Leave the lower 60% (dial/bobber/prompt bands) untouched.
+                max_h = min(max_h, max(160, int(ch * 0.40)))
+            inner_w = min(900, max(160, int(round(max_h * aspect))))
+            if cw > 0:
+                # Stay right of the top-left reward-label ROI (55% width).
+                inner_w = min(inner_w, max(160, int(cw * 0.38)))
+            inner_h = max(120, int(round(inner_w / aspect)))
+            outer_w, outer_h = inner_w + 16, inner_h + 39
+            x = max(0, sw - outer_w - 12)
+            y = 12
+            if cw > 0 and ch > 0:
+                x = max(0, cx + cw - outer_w - 12)
+                y = max(0, cy + 12)
+            return x, y, outer_w, outer_h
+        aspect = 1080.0 / 370.0
+        max_inner_h = 370
+        max_inner_w = 1080
+        if cw > 0 and ch > 0:
+            max_inner_h = min(max_inner_h, max(140, int(ch * 0.36)))
+            max_inner_w = min(max_inner_w, max(220, int(cw * 0.38)))
+        else:
+            max_inner_w = 1080 if sw >= 2560 else (800 if sw >= 1920 else 560)
+            max_inner_h = int(round(max_inner_w / aspect))
+        w = max(220, min(max_inner_w, int(round(max_inner_h * aspect))))
+        h = max(110, int(round(w / aspect)))
+        outer_w, outer_h = w + 16, h + 39
+        x = max(0, sw - outer_w - 16)
+        y = 24
+        if cw > 0 and ch > 0:
+            x = max(0, cx + cw - outer_w - 12)
+            y = max(0, cy + 12)
+        return x, y, outer_w, outer_h
+
+    def _create(self):
+        try:
+            hinst = self.kernel32.GetModuleHandleW(None)
+            self._wndproc = _WNDPROC(self._proc)
+            wc = _WNDCLASSEXW()
+            wc.cbSize = ctypes.sizeof(_WNDCLASSEXW)
+            wc.style = 0x0002 | 0x0020  # CS_HREDRAW | CS_VREDRAW
+            wc.lpfnWndProc = self._wndproc
+            wc.hInstance = hinst
+            wc.hCursor = self.user32.LoadCursorW(None, 32512)
+            wc.hbrBackground = self.gdi32.GetStockObject(4)
+            wc.lpszClassName = self._class_name
+            self.user32.RegisterClassExW(ctypes.byref(wc))
+            x, y, ww, wh = self._geometry()
+            exstyle = 0x00000080 | 0x08000000 | 0x00000008  # TOOL|NOACTIVATE|TOPMOST
+            style = (0x80000000 | 0x00C00000 | 0x10000000 | 0x00080000 |
+                     0x00040000)  # POPUP|CAPTION|VISIBLE|SYSMENU|THICKFRAME
+            hwnd = self.user32.CreateWindowExW(
+                exstyle, self._class_name, self.title, style,
+                x, y, ww, wh, None, None, hinst, None)
+            if not hwnd:
+                return False
+            self._hwnd = hwnd
+            self.user32.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE
+            self.user32.SetWindowPos(hwnd, -1, x, y, ww, wh,
+                                     0x0010 | 0x0040)  # NOACTIVATE|SHOWWINDOW
+            self._draw(hwnd)
+            return True
+        except Exception as ex:
+            print('实时预览创建失败:', ex)
+            return False
+
+    def _apply_geometry(self):
+        if not self._hwnd:
+            return
+        try:
+            x, y, ww, wh = self._geometry()
+            self.user32.SetWindowPos(
+                self._hwnd, 0, x, y, ww, wh,
+                0x0010 | 0x0004 | 0x0020)  # NOACTIVATE|NOZORDER|FRAMECHANGED
+        except Exception:
+            pass
+
+    def _toggle_mode(self):
+        self.mode = 'snapshot' if self.mode == 'live' else 'live'
+        self._apply_geometry()
+        self._dirty = True
+
+    def _proc(self, hwnd, msg, wparam, lparam):
+        try:
+            if msg == 0x000F:  # WM_PAINT
+                self._draw(hwnd)
+                self.user32.ValidateRect(hwnd, None)
+                return 0
+            if msg == 0x0201:  # WM_LBUTTONDOWN: clickable LIVE/SNAPSHOT tab
+                try:
+                    lx = int(lparam) & 0xFFFF
+                    ly = (int(lparam) >> 16) & 0xFFFF
+                    if lx >= 32768:
+                        lx -= 65536
+                    if ly >= 32768:
+                        ly -= 65536
+                    rc = _RECT()
+                    self.user32.GetClientRect(hwnd, ctypes.byref(rc))
+                    cw = max(1, rc.right - rc.left)
+                    ch = max(1, rc.bottom - rc.top)
+                    img = self._img
+                    if img is not None:
+                        ih, iw = img.shape[:2]
+                        ix = lx * iw / float(cw)
+                        iy = ly * ih / float(ch)
+                        if self.mode == 'live':
+                            if ix >= iw - 170 and iy <= 40:
+                                self._toggle_mode()
+                        else:
+                            if ix <= 170 and iy <= 46:
+                                self._toggle_mode()
+                except Exception:
+                    pass
+                return 0
+            if msg == 0x0014:  # WM_ERASEBKGND
+                return 1
+            if msg == 0x0002:  # WM_DESTROY
+                self._hwnd = None
+                self.enabled = False
+                return 0
+        except Exception:
+            pass
+        return self.user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+    def _pump(self):
+        try:
+            msg = _MSG()
+            while self.user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):
+                self.user32.TranslateMessage(ctypes.byref(msg))
+                self.user32.DispatchMessageW(ctypes.byref(msg))
+        except Exception:
+            pass
+
+    def _thread_main(self):
+        """Dedicated GUI thread: owns the window and continuously pumps
+        messages, so the preview never freezes even if vision work stalls."""
+        try:
+            if not self._create():
+                self.enabled = False
+                self._ready.set()
+                return
+        except Exception:
+            self.enabled = False
+            self._ready.set()
+            return
+        self._ready.set()
+        while not self._stop.is_set() and self.enabled and self._hwnd:
+            self._pump()
+            if self._dirty and self._hwnd and self._img is not None:
+                self._dirty = False
+                self._draw(self._hwnd)
+            time.sleep(0.01)
+        try:
+            if self._hwnd:
+                self.user32.DestroyWindow(self._hwnd)
+        except Exception:
+            pass
+        self._hwnd = None
+
+    def show(self, img, clean_frame=None):
+        if not self.enabled or img is None:
+            return
+        if self._thread is None:
+            self._img = img
+            if self._clean_bg is None and clean_frame is not None:
+                try:
+                    self._clean_bg = clean_frame.copy()
+                except Exception:
+                    self._clean_bg = None
+            self._stop.clear()
+            self._ready.clear()
+            self._thread = threading.Thread(
+                target=self._thread_main, daemon=True,
+                name='FishingPreviewWindow')
+            self._thread.start()
+            self._ready.wait(timeout=1.0)
+            if self.game_hwnd:
+                try:
+                    self.user32.SetForegroundWindow(self.game_hwnd)
+                except Exception:
+                    pass
+            if not self.enabled or not self._hwnd:
+                self.enabled = False
+                return
+        with self._img_lock:
+            self._img = img
+        self._dirty = True
+
+    def restore_game_focus(self):
+        """If clicking/moving the preview window made it foreground, hand
+        focus back to the game after the mouse button is released."""
+        if not self.enabled or not self._hwnd or not self.game_hwnd:
+            return False
+        try:
+            if self.user32.GetForegroundWindow() != self._hwnd:
+                return False
+            if self.user32.GetAsyncKeyState(1) & 0x8000:
+                return False  # still dragging/resizing
+            self.user32.SetForegroundWindow(self.game_hwnd)
+            return True
+        except Exception:
+            return False
+
+    def clean_frame(self, frame, is_fast=False):
+        """Remove the preview window from a captured game frame.
+
+        Desktop BitBlt captures topmost windows, so when the preview overlaps
+        the game client (fullscreen) its pixels are replaced from the clean
+        pre-preview game frame before any vision processing.
+        """
+        if (not self.enabled or frame is None or self._hwnd is None or
+                is_fast or self._clean_bg is None or
+                self._clean_bg.shape[:2] != frame.shape[:2]):
+            return frame
+        try:
+            if not self.game_hwnd:
+                return frame
+            cw, ch, cx, cy = get_client_geometry(self.game_hwnd)
+            if cw <= 0 or ch <= 0:
+                return frame
+            rc = _RECT()
+            if not self.user32.GetWindowRect(self._hwnd, ctypes.byref(rc)):
+                return frame
+            # Quick reject when the preview is completely outside game client
+            if (rc.right <= cx or rc.left >= cx + cw or
+                    rc.bottom <= cy or rc.top >= cy + ch):
+                return frame
+            fh, fw = frame.shape[:2]
+            sx = fw / float(cw)
+            sy = fh / float(ch)
+            x0 = max(0, int(math.floor((rc.left - cx) * sx)) - 2)
+            x1 = min(fw, int(math.ceil((rc.right - cx) * sx)) + 2)
+            y0 = max(0, int(math.floor((rc.top - cy) * sy)) - 2)
+            y1 = min(fh, int(math.ceil((rc.bottom - cy) * sy)) + 2)
+            if x1 > x0 and y1 > y0:
+                frame[y0:y1, x0:x1] = self._clean_bg[y0:y1, x0:x1]
+        except Exception:
+            pass
+        return frame
+
+    def close(self):
+        self._stop.set()
+        hwnd = self._hwnd
+        if hwnd:
+            try:
+                self.user32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
+            except Exception:
+                pass
+        th = self._thread
+        if th is not None and th.is_alive():
+            th.join(timeout=1.0)
+        self._hwnd = None
+        self._img = None
+        self._clean_bg = None
+        self._thread = None
 
 
 def _draw_bobber_diff_view(bobber, state, now, frame_no):
@@ -757,13 +1414,13 @@ def _draw_bobber_diff_view(bobber, state, now, frame_no):
     return canvas
 
 
-def _write_fishing_snapshot(path, state, bobber, frame, frame_no, now,
-                            snap_lure, snap_lock_frame, snap_lock_xy,
-                            bite_info, binfo):
-    """Write one combined overwrite-in-place snapshot per fishing attempt.
+def _render_fishing_snapshot(state, bobber, frame, frame_no, now,
+                             snap_lure, snap_lock_frame, snap_lock_xy,
+                             bite_info, binfo):
+    """Render the combined fishing snapshot canvas (in memory).
 
     Left: recognized hanging lure/bait crop + lock-location thumbnail.
-    Right: current model view (grayscale center disk, 5-frame history, indices).
+    Right: landing checks, before/after patch comparison and model view.
     """
     W, TOP_H, H = 1570, 980, 1678
     canvas = np.full((H, W, 3), 16, dtype=np.uint8)
@@ -1046,9 +1703,34 @@ def _write_fishing_snapshot(path, state, bobber, frame, frame_no, now,
     else:
         cv2.putText(canvas, 'MODEL VIEW unavailable', (360, ym + 40),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 180, 255), 1, cv2.LINE_AA)
+    return canvas
+
+
+def _write_fishing_snapshot(path, state, bobber, frame, frame_no, now,
+                            snap_lure, snap_lock_frame, snap_lock_xy,
+                            bite_info, binfo):
+    """Write the combined snapshot PNG (overwrite in place)."""
+    canvas = _render_fishing_snapshot(
+        state, bobber, frame, frame_no, now, snap_lure,
+        snap_lock_frame, snap_lock_xy, bite_info, binfo)
     tmp = path + '.tmp.png'
     imwrite(tmp, canvas)
     os.replace(tmp, path)
+
+
+def _compose_snapshot_preview(snap):
+    """Frame the live snapshot canvas for the preview window with a LIVE tab."""
+    W = 1080
+    bh = max(1, int(round(snap.shape[0] * W / float(max(1, snap.shape[1])))))
+    body = cv2.resize(snap, (W, bh), interpolation=cv2.INTER_AREA)
+    bar = np.full((34, W, 3), 22, dtype=np.uint8)
+    cv2.rectangle(bar, (4, 3), (132, 31), (0, 130, 130), -1)
+    cv2.putText(bar, 'LIVE', (36, 25), cv2.FONT_HERSHEY_SIMPLEX,
+                0.62, (255, 255, 255), 1, cv2.LINE_AA)
+    cv2.putText(bar, 'LIVE SNAPSHOT CONTENT (same as fishing_snapshot.png; click LIVE to switch)',
+                (146, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.45,
+                (0, 255, 255), 1, cv2.LINE_AA)
+    return np.vstack([bar, body])
 
 
 def annotate(frame, res, extra_text=''):
@@ -1143,6 +1825,14 @@ def main():
     ap.add_argument('--ui-scale', type=float, default=1.0,
                     help='提示文字缩放修正（默认按 高度/1440 自动换算；识别不到时可试 0.9~1.1）')
     ap.add_argument('--prompt-threshold', type=float, default=0.78, help='按钮提示模板匹配阈值')
+    ap.add_argument('--preview', dest='preview', action='store_true',
+                    default=True,
+                    help='运行时显示实时识别与模型视野小窗口（默认开启）')
+    ap.add_argument('--no-preview', dest='preview', action='store_false',
+                    help='关闭实时预览小窗口（无界面/录屏时使用）')
+    ap.add_argument('--preview-mode', choices=('live', 'snapshot'),
+                    default='live',
+                    help='预览窗口初始视图：live=实时识别+模型；snapshot=fishing_snapshot.png 同内容实时更新（窗口内可点击 SNAPSHOT/LIVE 切换）')
     ap.add_argument('--no-trace', action='store_true',
                     help='关闭调试轨迹记录（默认开启：每次运行记录小游戏坐标/控制逻辑与轮盘截图）')
     ap.add_argument('--trace-dir', default='',
@@ -1157,6 +1847,11 @@ def main():
                     help='可选：自定义开/关键；默认留空 = 打开脚本即自动运行（不再需要启动热键）')
     ap.add_argument('--quit-key', default='win+f9', help='退出键，默认 win+f9')
     ap.add_argument('--shot-key', default='win+f10', help='保存截图键，默认 win+f10')
+    ap.add_argument('--view', choices=('auto', 'normal', 'reverse', 'facing'),
+                    default='auto',
+                    help='钓鱼视角：auto=按玩家屏幕位置自动识别（推荐）；'
+                         'normal=正常视角（玩家左侧近景）；reverse=反向视角（玩家右侧近景）；'
+                         'facing=对面/广角视角（玩家左上较远）')
     ap.add_argument('--bobber-roi', default='auto',
                     help='浮漂搜索区域：默认 auto = 根据抛竿前学到的鱼饵位置/视角自动选固定落水区；'
                          '也可手动写 x0,y0,x1,y1（画面比例）')
@@ -1366,6 +2061,22 @@ def main():
             'printwindow': '独占全屏兼容（PrintWindow）',
             'screen': '仅桌面抓屏'}[args.capture_mode])
         print('')
+        print('  钓鱼视角识别（三个视角玩家位置不同；自动识别，识别错可手动指定）：')
+        print('    1. 自动识别（推荐，按玩家位置判断）')
+        print('    2. 正常视角（玩家在左侧近景）')
+        print('    3. 反向视角（玩家在右侧近景）')
+        print('    4. 对面/广角视角（玩家在左上较远）')
+        vmap = {'1': 'auto', '2': 'normal', '3': 'reverse', '4': 'facing'}
+        vv = _menu_ask('请选择 [1/2/3/4]（直接回车=1）: ', '1')
+        if vv not in vmap:
+            vv = '1'
+        args.view = vmap[vv]
+        print('视角设置: %s' % {
+            'auto': '自动识别（按玩家位置）',
+            'normal': '固定正常视角',
+            'reverse': '固定反向视角',
+            'facing': '固定对面/广角视角'}[args.view])
+        print('')
 
     template_dir = os.path.join(RES_DIR, 'templates')
 
@@ -1435,6 +2146,7 @@ def main():
     v.PROMPT_THRESHOLD = args.prompt_threshold
     bobber = BobberTracker()
     bobber.lock_settle = max(0.0, float(args.bobber_settle))
+    bobber.forced_view = None if args.view == 'auto' else args.view
     if args.no_bite_model:
         print(' 咬钩小模型: 已禁用，使用水面参照规则判定')
     else:
@@ -1463,6 +2175,7 @@ def main():
     snap_lure = None
     snap_lock_frame = None
     snap_lock_xy = None
+    snap_lock_view = ''
     snap_lock_prob_saved = False
     snap_bite = None
     if args.snapshot_dir and args.snapshot_dir.strip().lower() not in ('', 'off', 'none'):
@@ -1610,6 +2323,7 @@ def main():
     bait_halted = False
     bait_exhausted = set()
     bait_last_name = None
+    last_logged_view = ''
     bait_msg_active = False
     last_bait_msg_time = 0.0
     bait_switch_target = None
@@ -1625,6 +2339,8 @@ def main():
     reward_ocr_done = False
     mg_success = False
     bobber_fail_saved = False
+    last_bobber_view = ''
+    last_view_relock_time = 0.0
     last_snap_time = 0.0
     last_bait_log_time = 0.0
     bite_time = 0.0
@@ -1659,6 +2375,12 @@ def main():
     fast_verify_reason = ''
     last_trace_time = 0.0
     last_trace_state = ''
+    live_preview = LivePreview(hwnd, enabled=bool(args.preview),
+                               mode=args.preview_mode)
+    last_preview_time = 0.0
+    last_player_box_time = 0.0
+    prev_preview_mode = live_preview.mode
+    last_full_frame = None
     # Vanilla (no BetterFishing) minigame: A/D rotate the red wedge.
     play_mode = None if args.game_mode == 'auto' else args.game_mode
     vanilla_sector = None
@@ -1718,6 +2440,14 @@ def main():
                 if not armed:
                     mouse_driver.set_target(False)
                     vanilla_release()
+            if live_preview.enabled:
+                try:
+                    if live_preview.restore_game_focus():
+                        if now - last_log_time > 2.0:
+                            last_log_time = now
+                            print('提示：已从预览窗口切回游戏前台，继续自动钓鱼')
+                except Exception:
+                    pass
             shot_manual = hk_shot.pressed()
 
             if not armed and not shot_manual:
@@ -1753,6 +2483,13 @@ def main():
                 (full_shape is None or (frame.shape[0], frame.shape[1]) != full_shape))
             if not is_fast_frame:
                 full_shape = frame.shape[:2]
+            if live_preview.enabled:
+                # Overlay preview window pixels are removed from the capture
+                # before any recognition/snapshot/recording uses the frame.
+                frame = live_preview.clean_frame(
+                    frame, is_fast=is_fast_frame)
+            if not is_fast_frame:
+                last_full_frame = frame
 
             if shot_manual:
                 os.makedirs(debug_dir, exist_ok=True)
@@ -1989,7 +2726,7 @@ def main():
             reward_crop = None
             if (mg_success and dial is None and
                     (state in ('MINIGAME', 'OTHER') or
-                     pending_continue or now - last_minigame_seen < 4.0)):
+                     pending_continue or now - last_minigame_seen < 15.0)):
                 reward_crop = v.find_reward_fish_label(frame)
 
             res = {'prompts': prompts, 'dial': dial, 'fish': fish, 'ball': ball}
@@ -2040,6 +2777,7 @@ def main():
                     snap_lure = None
                     snap_lock_frame = None
                     snap_lock_xy = None
+                    snap_lock_view = ''
                     snap_lock_prob_saved = False
                     snap_bite = None
                 if new_state == 'BOBBERING' or state == 'BOBBERING':
@@ -2544,16 +3282,24 @@ def main():
                 binfo = bobber.update(frame, now)
                 binfo['roi'] = [round(float(x), 3) for x in bobber.roi]
                 binfo['stage'] = int(bobber.roi_expand_stage)
-                binfo['view'] = (bobber.appearance or {}).get('view', 'normal')
+                binfo['view'] = (getattr(bobber, 'active_view', None) or
+                                 (bobber.appearance or {}).get('view') or
+                                 getattr(bobber, 'forced_view', None) or
+                                 'normal')
                 binfo['lock_method'] = getattr(bobber, 'lock_method', '')
                 binfo['diff_info'] = getattr(bobber, 'last_diff_info', None)
                 if (snap_path and binfo.get('state') == 'locked' and
                         bobber_fail_saved):
                     # A later lock succeeded after the diagnostic was saved.
                     bobber_fail_saved = False
+                if (binfo.get('view_switch') or binfo.get('view_relocked') or
+                        binfo.get('view') != last_bobber_view):
+                    last_bobber_view = binfo.get('view')
+                    last_view_relock_time = now
+                    bobber_fail_saved = False
                 fail_wait = max(2.0, bobber.lock_settle + 1.5)
                 if (bobber.locked is None and not bobber_fail_saved and
-                        now - last_state_change > fail_wait):
+                        now - max(last_state_change, last_view_relock_time) > fail_wait):
                     bobber_fail_saved = True
                     try:
                         out_dir = os.path.dirname(snap_path) if snap_path else debug_dir
@@ -2590,10 +3336,19 @@ def main():
                         print('快照写入失败:', ex)
                 if snap_path and binfo.get('state') == 'locked':
                     need_snap = False
-                    if snap_lock_frame is None:
+                    cur_locked = tuple(bobber.locked) if bobber.locked else None
+                    cur_snap_view = binfo.get('view')
+                    moved = bool(
+                        cur_locked is not None and snap_lock_xy is not None and
+                        (abs(cur_locked[0] - snap_lock_xy[0]) > 8 or
+                         abs(cur_locked[1] - snap_lock_xy[1]) > 8))
+                    if (snap_lock_frame is None or moved or
+                            snap_lock_view != cur_snap_view):
                         snap_lock_frame = cv2.resize(frame, (1280, 720),
                                                      interpolation=cv2.INTER_AREA)
-                        snap_lock_xy = tuple(bobber.locked) if bobber.locked else None
+                        snap_lock_xy = cur_locked
+                        snap_lock_view = cur_snap_view
+                        snap_lock_prob_saved = False
                         need_snap = True
                     if (not snap_lock_prob_saved and
                             binfo.get('prob') is not None and
@@ -2819,9 +3574,16 @@ def main():
                             if ok_learn:
                                 lure_learned = True
                                 la = bobber.appearance
-                                print('[%.2f] 抛竿前已识别鱼饵外观: 归一化位置(%.3f,%.3f) 尺寸%dx%dpx 彩度%.1f' % (
+                                print('[%.2f] 抛竿前已识别鱼饵外观: 归一化位置(%.3f,%.3f) 尺寸%dx%dpx 彩度%.1f  视角=%s%s' % (
                                     now, la['x'] / frame.shape[1], la['y'] / frame.shape[0],
-                                    la['w'], la['h'], la['chroma']))
+                                    la['w'], la['h'], la['chroma'],
+                                    la.get('view', '?'),
+                                    ' (手动指定)' if bobber.forced_view else ''))
+                                if la.get('view') != last_logged_view:
+                                    last_logged_view = la.get('view')
+                                    print('[%.2f] 视角识别: %s  scores=%s' % (
+                                        now, la.get('view'),
+                                        getattr(bobber, 'last_view_scores', {})))
                                 if args.debug:
                                     os.makedirs(debug_dir, exist_ok=True)
                                     imwrite(os.path.join(debug_dir, 'lure_appearance.png'),
@@ -2944,6 +3706,8 @@ def main():
                         if binfo.get('state') == 'locked' else
                         ('searching hits=%s' % binfo.get('hits', 0) if binfo.get('state') == 'searching'
                          else binfo.get('state')))
+                if binfo is not None and binfo.get('view'):
+                    extra += ' view=%s' % binfo.get('view')
                 b_ = res.get('ball')
                 if b_ and d:
                     extra += ' ball=%.0fdeg(%.2fR)' % (b_['angle_deg'], b_['radius'] / max(1.0, d['r']))
@@ -3054,6 +3818,62 @@ def main():
                     print('录像完成')
                     break
 
+            if live_preview.enabled:
+                t_pv = time.time()
+                # In WAITING/IDLE the tracker update is not called every frame;
+                # refresh player-position boxes for the preview at ~5 Hz.
+                if (state not in ('BOBBERING',) and
+                        t_pv - last_player_box_time >= 0.20):
+                    last_player_box_time = t_pv
+                    try:
+                        _sm = cv2.resize(frame, (1280, 720),
+                                         interpolation=cv2.INTER_AREA)
+                        bobber._classify_waiting_view(_sm)
+                    except Exception:
+                        pass
+                if live_preview.mode != prev_preview_mode:
+                    prev_preview_mode = live_preview.mode
+                    last_preview_time = 0.0
+                if live_preview.mode == 'snapshot':
+                    # Live fishing_snapshot.png content (all panels) at ~3 fps.
+                    if t_pv - last_preview_time >= 0.30:
+                        last_preview_time = t_pv
+                        try:
+                            sframe = frame if not is_fast_frame else (
+                                last_full_frame if last_full_frame is not None
+                                else frame)
+                            snap_canvas = _render_fishing_snapshot(
+                                state, bobber, sframe, frame_no, now,
+                                snap_lure, snap_lock_frame, snap_lock_xy,
+                                snap_bite, binfo)
+                            if snap_path:
+                                try:
+                                    tmp_s = snap_path + '.tmp.png'
+                                    imwrite(tmp_s, snap_canvas)
+                                    os.replace(tmp_s, snap_path)
+                                except Exception:
+                                    pass
+                            live_preview.show(
+                                _compose_snapshot_preview(snap_canvas),
+                                clean_frame=frame)
+                        except Exception as ex:
+                            print('实时快照预览失败，已关闭:', ex)
+                            live_preview.enabled = False
+                            live_preview.close()
+                elif t_pv - last_preview_time >= 0.08:
+                    last_preview_time = t_pv
+                    try:
+                        pv = _draw_live_preview(
+                            frame, state, prompts, dial, fish, ball, binfo,
+                            bobber, bait_last_name, now, frame_no,
+                            play_mode=play_mode, vanilla_sector=vanilla_sector,
+                            fast_rect=fast_rect if is_fast_frame else None)
+                        live_preview.show(pv, clean_frame=frame)
+                    except Exception as ex:
+                        print('实时预览绘制失败，已关闭:', ex)
+                        live_preview.enabled = False
+                        live_preview.close()
+
             if args.debug:
                 os.makedirs(debug_dir, exist_ok=True)
                 if state != state_before or now - last_debug_save > 0.4:
@@ -3075,6 +3895,10 @@ def main():
     finally:
         try:
             vanilla_release()
+        except Exception:
+            pass
+        try:
+            live_preview.close()
         except Exception:
             pass
         try:

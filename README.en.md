@@ -38,6 +38,8 @@ It captures the game window, recognizes the fishing UI state from screen pixels,
 
 ## Demo Videos
 
+![Automated-Fishing](docs/media/promo_cover.png)
+
 ### Latest vanilla-mode live captures (current version)
 
 - [Full game view: cast → bobber lock → vanilla A/D wedge minigame → catch and auto-continue](docs/media/vanilla_demo_full.mp4)
@@ -92,6 +94,11 @@ After casting, switch between the normal, reverse and facing-player views; the s
 
 ## Features
 
+- **Live preview window**: an always-on-top, non-activating window with its own GUI thread (never becomes "Not Responding" when vision/capture stalls):
+  - **LIVE view** (default): left = game frame with recognition overlays (state, prompt scores, bait, fixed ROI, **real-time orange player-character bounding box**, bobber lock, dial/fish/ball, vanilla wedge direction); the player box is labelled `player normal/reverse/facing` when a silhouette is detected, or `player(est) ...` with the prior box when a dark frame temporarily hides the silhouette; right = what the bite model actually sees — grayscale center disk, 5-frame history, residual, plus `PROB / TX / HOLD / WD / CD / corr / PATCH / VOTE / LOCK METHOD`;
+  - **SNAPSHOT view**: click the top-right `SNAPSHOT` tab to show the complete live `fishing_snapshot.png` content (lure/game view, six landing checks, before/after patch comparison and model view), refreshed at ~3 fps; the `fishing_snapshot.png` file is updated live too; click the top-left `LIVE` tab to return;
+  - SNAPSHOT mode resizes automatically (beside the game when windowed; top-right with capture self-masking when fullscreen);
+  - Start in snapshot mode with `--preview-mode snapshot`; disable with `--no-preview`.
 - **Prompt-gated state machine** (only takes over while the fishing UI is visible):
   - `E) Cast` → `WAITING`: auto-cast
   - `E) Start Reeling` → `BOBBERING`: watch the bobber and wait for a bite
@@ -100,6 +107,16 @@ After casting, switch between the normal, reverse and facing-player views; the s
 - **Pre-cast lure learning**: each time `E) Cast` appears, learns the lure hanging on the rod
   (both bright/colourful and dark-silhouette polarities) and picks the fixed landing zone for the
   current camera view from the hanging-lure position.
+- **Three-view automatic recognition (by on-screen player position)**: the player is anchored at a different screen location in each fishing view; the tool classifies the view and switches to its bobber ROI:
+  - `normal`: large player silhouette lower-left (cx ~0.24, reaching the bottom);
+  - `reverse`: large player silhouette lower-right (cx ~0.78, reaching the bottom);
+  - `facing` / wide: smaller player standing upper-left (cx ~0.20, cy ~0.27) with no large lower-body silhouette;
+  - Combines multi-threshold silhouette components + lower-left/lower-right dark-mass ratios + edge texture, so merged dark water or a brighter outfit does not break recognition;
+  - Focuses on **player body position for the first/second (normal/reverse) views** (large silhouette lower-left vs lower-right); adds temporal hysteresis (a new view must win 3 consecutive frames over >=0.25 s), so single dark-frame misclassifications no longer make the ROI flap;
+  - If the silhouette is temporarily lost in dark water, the current stable view is kept instead of flipping between normal and facing;
+  - **Pressing V during BOBBERING**: immediately switch to the new view's landing ROI, discard the stale lock marker, and re-locate the bobber inside the new ROI (stable-spot / dark-water / bright-water detectors, within ~3 frames); the new lock is always inside the new ROI and the old-view water reference is invalidated;
+  - After a view switch, a local post-cast water estimate is built by inpainting around the locked bobber, so the model view (REF / CURRENT / 5-frame history / metrics) keeps displaying live; the tiny-model decision is disabled for this synthetic reference to avoid false triggers, while colour-disappearance/rules continue to detect bites;
+  - Override with `--view auto|normal|reverse|facing` (the startup menu also offers Auto / Normal / Reverse / Facing); the live preview and snapshot show the detected view;
 - **Bait management (startup menu: agree disclaimer + single bait / combination, or disagree & exit)**:
   - Recognizes the current bait name in the bottom bar (普通/改良/卓越鱼饵), ignoring ★, atom icons and count digits;
   - Detects the "此鱼饵数量不足。" (not enough bait) message;
@@ -107,7 +124,7 @@ After casting, switch between the normal, reverse and facing-player views; the s
   - **Combination**: common+improved, common+superb, improved+superb, or all three; switches into the combo if needed, rotates after exhaustion and stops when all are exhausted.
 - **Multi-view support**: normal view, reverse view, and facing-player view.
 - **Lighting/location-adaptive bobber lock**:
-  - After entering BOBBERING, wait for the bobber to actually land and settle (default 2.5s, adjustable with `--bobber-settle`); cast/line-flight frames are discarded so the tool does not lock onto a position before the bobber lands;
+  - When the `E) Start Reeling` prompt appears the bobber is already floating stably: record that stable reference position immediately (`_stable_spot_lock`); no extra wait by default (`--bobber-settle` defaults to 0, raise only for unusual cast delays);
   - Local contrast + scene-adaptive chroma + learned hanging-lure histogram score candidate blobs;
   - Normal view is preferred; reverse view requires very strong and position-consistent evidence;
   - Pre-cast water reference compared against post-cast frames in six representations: black/white, exposure-normalized, negative, color chroma, local contrast high-pass, and temporal stability (25th percentile);
@@ -121,7 +138,10 @@ After casting, switch between the normal, reverse and facing-player views; the s
   - A bite requires the center to stay completely disappeared:
     - `prob ≥ 0.55 and tx < 0.84`, or strong collapse `tx < 0.62`;
     - continuously for ≥ `0.12 s` and at least 2 frames, plus real visual disappearance of the bobber (prevents pressing E before a bite);
-  - A rule fallback also checks pre-cast water-reference return + template-correlation drop, so bright/neutral bobbers (e.g. Quantum Cola) still hook when the tiny model does not fire; when the model is missing or `--no-bite-model`, the same rules apply;
+  - Rule fallbacks prevent missed hooks when the tiny model or water reference disagrees:
+    - **sustained colour disappearance** (coloured bobber pixels below 25% of baseline for >=3 consecutive frames) triggers the hook without requiring water-reference agreement;
+    - or pre-cast water-reference return + template-correlation drop;
+    - bright/neutral bobbers (e.g. Quantum Cola) still hook when the tiny model does not fire; the same rules apply when the model is missing or `--no-bite-model`;
   - Short dips, small waves, and fake-bite bobbing do not trigger.
   - Trained on dark/golden true/fake bite videos with 5× oversampling and 300 epochs.
 - **Vanilla minigame A/D wedge control**: detects the red wedge (when BetterFishing is absent), computes the shortest signed fish-vs-wedge angular error, holds/releases A/D with angular-velocity-based early release, and releases keys on pause/end/focus-loss/exit.
@@ -314,6 +334,9 @@ The start hotkey has been removed (runs on launch). For an optional manual toggl
 | Option | Default | Description |
 |---|---|---|
 | `--dry-run` | off | Detect and print only; send no input |
+| `--preview` | on | Show the always-on-top live recognition + model-view preview window (default on; does not steal game focus) |
+| `--no-preview` | off | Disable the live preview window (for headless runs/recording) |
+| `--preview-mode` | `live` | Initial preview view: `live` recognition + model; `snapshot` live-updating `fishing_snapshot.png` content (click `SNAPSHOT`/`LIVE` in the window to switch) |
 | `--debug` | off | Save annotated frames / lure crop to `debug_out/` |
 | `--no-auto-cast` | off | Do not auto-cast; only auto-hook/control |
 | `--bait-mode` | `standard` | `standard`: stop when out of bait; `auto`: switch bait automatically |
@@ -331,6 +354,7 @@ The start hotkey has been removed (runs on launch). For an optional manual toggl
 | `--record-max-seconds S` | `0` | Max recording seconds, 0=unlimited |
 | `--lead` | `0.06` | Fish angular-velocity prediction lead (seconds) |
 | `--fps` | `30` | Loop rate cap |
+| `--view` | `auto` | Fishing view: `auto` = classify from player screen position; or force `normal` / `reverse` / `facing` |
 | `--bobber-roi` | `auto` | Auto-select fixed landing zone by camera view, or set `x0,y0,x1,y1` |
 | `--bite-model` | `auto` | Path to tiny bite model; default `ml/weights/bite_model.npz`, falls back to rules when missing |
 | `--no-bite-model` | off | Disable the tiny bite model (rules only) |

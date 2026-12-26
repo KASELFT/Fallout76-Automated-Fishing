@@ -19,6 +19,7 @@ tests/assets/
 ml/data/
 ml/source_videos/
 snapshots/fishing_snapshot.png
+docs/media/promo_automated_fishing.mp4
 local_artifacts/
 caught_fish.txt
 build/
