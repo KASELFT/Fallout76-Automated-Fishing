@@ -569,8 +569,8 @@ class VKeyReceiver:
 def _draw_model_view(bobber, state, now, frame_no):
     """Render ONLY what the bite model sees: grayscale center-disk patches."""
     canvas = np.full((720, 1280, 3), 16, dtype=np.uint8)
-    cv2.putText(canvas, 'MODEL VIEW ONLY - grayscale center disk, 5-frame history',
-                (20, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.72, (0, 255, 255), 2, cv2.LINE_AA)
+    cv2.putText(canvas, 'MODEL VIEW ONLY - grayscale center disk (stretched rectangle), 5-frame history',
+                (20, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.66, (0, 255, 255), 2, cv2.LINE_AA)
     cv2.putText(canvas, 'STATE %s  frame=%d  t=%.2f' % (state, frame_no, now),
                 (20, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (220, 220, 220), 1, cv2.LINE_AA)
     ref = bobber.last_model_ref
@@ -589,41 +589,47 @@ def _draw_model_view(bobber, state, now, frame_no):
     diff = np.where(disk, np.abs(cur_g.astype(np.int16) - ref_g.astype(np.int16)), 0)
     diff = np.clip(diff * 4, 0, 255).astype(np.uint8)
 
-    def enlarge(g, w=300):
-        img = cv2.resize(g, (w, w), interpolation=cv2.INTER_NEAREST)
+    PW, PH = 300, 180
+
+    def enlarge(g, w=PW, h=PH):
+        # The model still uses the 64x64 center disk; the visual panel is
+        # stretched horizontally into a wide rectangle as requested.
+        img = cv2.resize(g, (w, h), interpolation=cv2.INTER_NEAREST)
         bgr = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
-        if w == 300:
-            cv2.circle(bgr, (150, 150), int(round(26 * 300 / 64.0)), (0, 255, 0), 2)
+        cv2.rectangle(bgr, (1, 1), (w - 2, h - 2), (0, 255, 0), 2)
         return bgr
 
-    p_ref = enlarge(ref_m, 300)
-    p_cur = enlarge(cur_m, 300)
-    p_dif = enlarge(diff, 300)
-    canvas[80:380, 20:320] = p_ref
-    canvas[80:380, 340:640] = p_cur
-    canvas[80:380, 660:960] = p_dif
+    p_ref = enlarge(ref_m, PW, PH)
+    p_cur = enlarge(cur_m, PW, PH)
+    p_dif = enlarge(diff, PW, PH)
+    y0p = 80
+    canvas[y0p:y0p + PH, 20:20 + PW] = p_ref
+    canvas[y0p:y0p + PH, 340:340 + PW] = p_cur
+    canvas[y0p:y0p + PH, 660:660 + PW] = p_dif
     ref_lbl = ('REF R (post-cast water est.)'
                if getattr(bobber, 'water_ref_postcast', False)
                else 'REF R (pre-cast water)')
-    for x, txt in [(20, ref_lbl), (340, 'CURRENT C (center disk only)'),
+    for x, txt in [(20, ref_lbl), (340, 'CURRENT C (center disk -> rectangle)'),
                    (660, '|C - R| x4 (model residual)')]:
-        cv2.putText(canvas, txt, (x, 405), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
+        cv2.putText(canvas, txt, (x, y0p + PH + 28), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
                     (0, 255, 255), 1, cv2.LINE_AA)
-    # 5-frame history strip (also center-disk-only grayscale)
+    # 5-frame history strip (center disk stretched to a wide rectangle)
     hist = list(bobber.patch_history)[-5:]
-    cv2.putText(canvas, 'HISTORY (last 5 frames, oldest -> newest, center disk only)',
-                (20, 445), cv2.FONT_HERSHEY_SIMPLEX, 0.58, (0, 255, 255), 1, cv2.LINE_AA)
+    cv2.putText(canvas, 'HISTORY (last 5 frames, oldest -> newest, center disk -> rectangle)',
+                (20, y0p + PH + 68), cv2.FONT_HERSHEY_SIMPLEX, 0.58, (0, 255, 255), 1, cv2.LINE_AA)
+    TW, TH = 120, 68
     for k, hp in enumerate(hist):
         hg = cv2.cvtColor(hp, cv2.COLOR_BGR2GRAY)
         hm = np.where(disk, hg, 0).astype(np.uint8)
-        thumb = cv2.resize(hm, (118, 118), interpolation=cv2.INTER_NEAREST)
+        thumb = cv2.resize(hm, (TW, TH), interpolation=cv2.INTER_NEAREST)
         bgr = cv2.cvtColor(thumb, cv2.COLOR_GRAY2BGR)
-        x = 20 + k * 128
-        canvas[465:583, x:x + 118] = bgr
+        x = 20 + k * 130
+        yt = y0p + PH + 88
+        canvas[yt:yt + TH, x:x + TW] = bgr
         color = (0, 255, 255) if k == len(hist) - 1 else (140, 140, 140)
-        cv2.rectangle(canvas, (x, 465), (x + 117, 582), color, 2 if k == len(hist) - 1 else 1)
+        cv2.rectangle(canvas, (x, yt), (x + TW - 1, yt + TH - 1), color, 2 if k == len(hist) - 1 else 1)
         cv2.putText(canvas, ('t' if k == len(hist) - 1 else 't-%d' % (len(hist) - 1 - k)),
-                    (x + 4, 482), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1, cv2.LINE_AA)
+                    (x + 4, yt + 17), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1, cv2.LINE_AA)
     # metrics panel
     st = bobber.last_model_stats
     base = bobber.last_model_base
