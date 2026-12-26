@@ -29,4 +29,5 @@ dist/*
 ml/__pycache__/
 ml/weights/*
 !ml/weights/bite_model.npz
+!ml/weights/minigame_policy.npz
 !ml/weights/bobber_tpl_*.png

@@ -2007,6 +2007,10 @@ def main():
     ap.add_argument('--no-bite-model', action='store_true',
                     help='禁用小咬钩模型，仅使用水面参照规则判定')
     ap.add_argument('--no-auto-cast', action='store_true', help='只做提竿/控盘，不自动按 E 抛竿')
+    ap.add_argument('--minigame-model', default='auto',
+                    help='抓鱼小游戏 A/D 控制模型：auto=自动加载 '
+                         'ml/weights/minigame_policy.npz（默认，低置信度时回退规则）；'
+                         'off=只用规则控制；也可填写模型路径')
     ap.add_argument('--bait-mode', choices=('standard', 'auto'), default='standard',
                     help='鱼饵不足时的处理：standard=标准钓鱼，没饵就停止自动钓鱼（默认）；'
                          'auto=自动切换鱼饵继续钓')
@@ -2304,6 +2308,26 @@ def main():
             print(' 咬钩小模型: 已加载 (%s)' % _display_path(model_path))
         else:
             print(' 咬钩小模型: 未找到/加载失败 (%s)，使用规则回退' % _display_path(model_path))
+    # Optional learned A/D minigame policy (trained by ml/train_minigame.py).
+    minigame_policy = None
+    _mgm = str(getattr(args, 'minigame_model', 'auto') or 'auto').strip()
+    if _mgm.lower() != 'off':
+        _mp = _mgm
+        if _mgm.lower() in ('auto', 'on', 'true', '1', ''):
+            _mp = os.path.join(RES_DIR, 'ml', 'weights', 'minigame_policy.npz')
+        if os.path.isfile(_mp):
+            try:
+                from ml.minigame_model import load_policy
+                minigame_policy = load_policy(_mp)
+                if minigame_policy is not None:
+                    print('抓鱼控制模型: 已加载 %s' % os.path.basename(_mp))
+                else:
+                    print('抓鱼控制模型: 加载失败，回退规则控制')
+            except Exception as ex:
+                print('抓鱼控制模型加载异常，回退规则控制:', ex)
+        else:
+            print('抓鱼控制模型: 未找到 %s，使用规则控制器' % _mp)
+
     mouse_driver = MouseDriver()
     mouse_driver.start()
     cap = AsyncCapture(hwnd, capture_mode=args.capture_mode)
@@ -3478,6 +3502,31 @@ def main():
                         else:
                             if abs(err_f) > tol + (0.5 if _fast_fish else 1.5):
                                 want = 1 if err_f > 0.0 else -1
+                        # Learned minigame policy (optional).  Trust it only
+                        # when confident; otherwise keep the hand controller.
+                        _ai_used = False
+                        _ai_conf = 0.0
+                        _ai_act = -1
+                        if (minigame_policy is not None and
+                                not vst.get('sweep_active') and
+                                not vst.get('recalib_active') and
+                                not args.dry_run):
+                            try:
+                                from ml.minigame_model import (
+                                    build_features, predict_policy)
+                                _mf = build_features(
+                                    err, err_f, _fvel, vst.get('vel', 0.0),
+                                    half, float(fish.get('progress', 0.0)),
+                                    vst.get('held'), _fast_fish,
+                                    float(vst.get('rate', 60.0)))
+                                _ai_act, _ai_conf, _ = predict_policy(
+                                    minigame_policy, _mf)
+                                if _ai_conf >= 0.55:
+                                    want = (-1 if _ai_act == 1 else
+                                            (1 if _ai_act == 2 else 0))
+                                    _ai_used = True
+                            except Exception:
+                                pass
                         want_key = (plus_key if want > 0 else
                                     (minus_key if want < 0 else None))
                         if want_key != vst['held']:
@@ -3508,6 +3557,9 @@ def main():
                             'vanilla_fish_vel': round(float(vst.get('fish_vel', 0.0)), 1),
                             'vanilla_fish_pred_deg': round(_fa_pred, 1),
                             'vanilla_fast_fish': bool(_fast_fish),
+                            'minigame_model': bool(_ai_used),
+                            'minigame_model_conf': round(float(_ai_conf), 3),
+                            'minigame_model_act': int(_ai_act),
                         })
                 elif fish is not None and dial is not None and last_fish_angle is not None and not args.dry_run:
                     # Closed-loop mouse tracking on the center->fish line.
