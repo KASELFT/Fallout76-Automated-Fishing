@@ -518,6 +518,54 @@ def _draw_record_overlay(frame, state, prompts, dial, fish, ball, binfo,
     return small
 
 
+class VKeyReceiver:
+    """Background receiver for the in-game V (switch view) key (200 Hz)."""
+    def __init__(self, hwnd, vk=0x56, poll=0.005):
+        self.hwnd = hwnd
+        self.vk = vk
+        self.poll = poll
+        self._prev = False
+        self._events = []
+        self._lock = threading.Lock()
+        self._stop = False
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self):
+        self._thread.start()
+
+    def stop(self):
+        self._stop = True
+
+    def _run(self):
+        try:
+            user32 = ctypes.windll.user32
+        except Exception:
+            return
+        while not self._stop:
+            try:
+                down = bool(user32.GetAsyncKeyState(self.vk) & 0x8000)
+                if down and not self._prev:
+                    try:
+                        fg = is_foreground(self.hwnd)
+                    except Exception:
+                        fg = False
+                    if fg:
+                        with self._lock:
+                            self._events.append(time.time())
+                            if len(self._events) > 16:
+                                self._events = self._events[-16:]
+                self._prev = down
+            except Exception:
+                pass
+            time.sleep(self.poll)
+
+    def take(self):
+        with self._lock:
+            ev = list(self._events)
+            self._events = []
+        return ev
+
+
 def _draw_model_view(bobber, state, now, frame_no):
     """Render ONLY what the bite model sees: grayscale center-disk patches."""
     canvas = np.full((720, 1280, 3), 16, dtype=np.uint8)
@@ -2319,6 +2367,18 @@ def main():
     lure_learned = False
     last_lure_learn = 0.0
     lure_attempts = 0
+    v_last_event = 0.0
+    force_detect_at = 0.0
+    force_detect_reason = ''
+    last_fishing_seen = time.time()
+    cast_pending = False
+    cast_minigame = False
+    cast_started_at = 0.0
+    tab_last_event = 0.0
+    v_receiver = VKeyReceiver(hwnd)
+    v_receiver.start()
+    tab_receiver = VKeyReceiver(hwnd, vk=0x09)
+    tab_receiver.start()
     # bait management state
     bait_halted = False
     bait_exhausted = set()
@@ -2373,6 +2433,8 @@ def main():
     fast_ring_miss = 0
     fast_fish_miss_since = 0.0
     fast_verify_reason = ''
+    last_fast_full_check = 0.0
+    mg_full_miss_streak = 0
     last_trace_time = 0.0
     last_trace_state = ''
     live_preview = LivePreview(hwnd, enabled=bool(args.preview),
@@ -2384,10 +2446,16 @@ def main():
     # Vanilla (no BetterFishing) minigame: A/D rotate the red wedge.
     play_mode = None if args.game_mode == 'auto' else args.game_mode
     vanilla_sector = None
+    vanilla_sector_hint = None
+    vanilla_sector_half = 25.0
+    vanilla_sector_hint_time = 0.0
     vst = {
         'held': None, 'angle': None, 'time': 0.0, 'vel': 0.0,
         'flip': bool(args.vanilla_invert), 'wrong': 0,
         'last_flip': 0.0, 'press_time': 0.0, 'last_log': 0.0,
+        'virt_active': False, 'virt_angle': 0.0, 'virt_time': 0.0,
+        'virt_anchor': 0.0, 'virt_half': 25.0, 'rate': 60.0,
+        'p_ref': None, 'p_ref_time': 0.0,
     }
 
     def vanilla_release():
@@ -2502,6 +2570,43 @@ def main():
                 continue
 
             fg = is_foreground(hwnd)
+            tab_events = tab_receiver.take()
+            tab_hit = any(now - _ts <= 0.8 for _ts in tab_events)
+            if (fg and tab_hit and now - tab_last_event >= 0.25 and
+                    bobber.success_memory is not None):
+                tab_last_event = now
+                try:
+                    bobber.clear_success_memory('TAB离开')
+                except Exception:
+                    pass
+                print('[%.2f] TAB 离开钓鱼界面 → 清除成功钓鱼位置记忆' % now)
+            v_events = v_receiver.take()
+            v_hit = any(now - _ts <= 0.8 for _ts in v_events)
+            if (fg and v_hit and now - v_last_event >= 0.15 and
+                    state in ('WAITING', 'BOBBERING', 'OTHER')):
+                v_last_event = now
+                try:
+                    bobber.on_view_key(now)
+                except Exception:
+                    pass
+                if bobber.success_memory is not None:
+                    bobber.clear_success_memory('V切换视角')
+                    print('[%.2f] V 键切换视角 → 清除成功钓鱼位置记忆' % now)
+                force_detect_at = now + 0.25
+                force_detect_reason = 'V键'
+                print('[%.2f] 接收到 V 键 → 触发一次位置检测' % now)
+            if (force_detect_at > 0.0 and now >= force_detect_at and fg and
+                    state != 'MINIGAME' and not is_fast_frame):
+                _reason = force_detect_reason
+                force_detect_at = 0.0
+                force_detect_reason = ''
+                try:
+                    _old_v, _new_v, _changed = bobber.force_detect_view(frame, now)
+                    print('[%.2f] %s → 位置检测: 视角 %s → %s  ROI=%s' % (
+                        now, _reason, _old_v, _new_v,
+                        [round(float(v), 3) for v in bobber.roi]))
+                except Exception:
+                    pass
             frame_no += 1
             frame_h = frame.shape[0]
             scales = scale_candidates(frame_h, args.ui_scale)
@@ -2516,6 +2621,18 @@ def main():
             ball = None
             vanilla_sector = None
             if state == 'MINIGAME' and cached_dial is not None and is_fast_frame:
+                # Periodic full-frame verification: the gold-ring check can
+                # false-positive on bright orange/golden water, and a water
+                # blob can be mistaken for the fish icon, which previously
+                # kept the state stuck in MINIGAME forever after the minigame
+                # actually ended.  Verify the real dial on the full frame at
+                # least every ~0.45 s.
+                if now - last_fast_full_check >= 2.0:
+                    last_fast_full_check = now
+                    fast_verify_reason = 'periodic'
+                    cap.set_region(None)
+                    fast_rect = None
+                    continue
                 # High-rate path: frame is only the cropped dial region.
                 ox, oy = fast_rect[0], fast_rect[1]
                 dcx = cached_dial['cx'] - ox
@@ -2555,11 +2672,11 @@ def main():
                 # frame; only return to a full frame if the ring really vanished
                 # (avoids periodic control pauses during the minigame).
                 cov = _dial_ring_coverage(frame, dcx, dcy, dr)
-                if cov < 0.30:
+                if cov < 0.65:
                     fast_ring_miss += 1
                 else:
                     fast_ring_miss = 0
-                if (fast_ring_miss >= 4 or
+                if (fast_ring_miss >= 2 or
                         (fast_fish_miss_since > 0.0 and
                          now - fast_fish_miss_since > 0.80)):
                     fast_verify_reason = (
@@ -2570,10 +2687,18 @@ def main():
                 dial = cached_dial
                 prompts = last_prompts
                 if play_mode != 'mod':
-                    sec = v.find_vanilla_sector(dframe, dcx_d, dcy_d, dr_d)
+                    sec = v.find_vanilla_sector(
+                        dframe, dcx_d, dcy_d, dr_d,
+                        hint=vanilla_sector_hint,
+                        hint_half=vanilla_sector_half,
+                        hint_age=(now - vanilla_sector_hint_time))
                     if sec is not None:
                         play_mode = 'vanilla'
                         vanilla_sector = sec
+                        vanilla_sector_hint = sec['center_deg']
+                        vanilla_sector_half = sec.get('half_deg', vanilla_sector_half)
+                        if not sec.get('held'):
+                            vanilla_sector_hint_time = now
                 if play_mode != 'vanilla':
                     if not ball_init_sent:
                         ball = None
@@ -2646,10 +2771,18 @@ def main():
                                 last_fish_hint = (fish['x'], fish['y'])
                 if dial is not None:
                     if play_mode != 'mod':
-                        sec = v.find_vanilla_sector(frame, dial['cx'], dial['cy'], dial['r'])
+                        sec = v.find_vanilla_sector(
+                            frame, dial['cx'], dial['cy'], dial['r'],
+                            hint=vanilla_sector_hint,
+                            hint_half=vanilla_sector_half,
+                            hint_age=(now - vanilla_sector_hint_time))
                         if sec is not None:
                             play_mode = 'vanilla'
                             vanilla_sector = sec
+                            vanilla_sector_hint = sec['center_deg']
+                            vanilla_sector_half = sec.get('half_deg', vanilla_sector_half)
+                            if not sec.get('held'):
+                                vanilla_sector_hint_time = now
                     if play_mode != 'vanilla':
                         if not ball_init_sent:
                             ball = None  # ignore background gold blobs before the first shove
@@ -2695,12 +2828,21 @@ def main():
                         dial = d2
                         cached_dial = d2
                         last_fishing_activity = now
-                        fish = v.find_fish(frame, dial['cx'], dial['cy'], dial['r'])
+                        fish = v.find_fish(frame, dial['cx'], dial['cy'], dial['r'],
+                                           hint=last_fish_hint)
                         if play_mode != 'mod':
-                            sec = v.find_vanilla_sector(frame, dial['cx'], dial['cy'], dial['r'])
+                            sec = v.find_vanilla_sector(
+                                frame, dial['cx'], dial['cy'], dial['r'],
+                                hint=vanilla_sector_hint,
+                                hint_half=vanilla_sector_half,
+                                hint_age=(now - vanilla_sector_hint_time))
                             if sec is not None:
                                 play_mode = 'vanilla'
                                 vanilla_sector = sec
+                                vanilla_sector_hint = sec['center_deg']
+                                vanilla_sector_half = sec.get('half_deg', vanilla_sector_half)
+                                if not sec.get('held'):
+                                    vanilla_sector_hint_time = now
                         if play_mode != 'vanilla':
                             if not ball_init_sent:
                                 ball = None
@@ -2736,6 +2878,8 @@ def main():
 
             was_mg_recent = bool(last_minigame_seen > 0.0 and
                                  (now - last_minigame_seen) < 1.5)
+            if dial is not None:
+                mg_full_miss_streak = 0
             if dial is not None and fish is not None:
                 new_state = 'MINIGAME'
                 last_minigame_seen = now
@@ -2765,6 +2909,19 @@ def main():
                 # not in fishing UI at all -> completely dormant, no input at all
                 new_state = 'IDLE'
 
+            # Full-frame dial verification can miss a real dial for a single
+            # frame (Hough phase, fish occlusion).  Require 3 consecutive
+            # full-frame misses before leaving an active MINIGAME so the
+            # periodic anti-stuck verification never flickers the state or
+            # drops A/D controls mid-minigame.
+            if (state == 'MINIGAME' and new_state in ('OTHER', 'IDLE') and
+                    dial is None and reward_crop is None and not is_fast_frame):
+                mg_full_miss_streak += 1
+                if mg_full_miss_streak <= 2:
+                    new_state = 'MINIGAME'
+            elif new_state == 'MINIGAME':
+                mg_full_miss_streak = 0
+
             if new_state != state:
                 if state == 'WAITING' and new_state != 'WAITING':
                     # cast likely succeeded -> this bait still has stock
@@ -2772,6 +2929,9 @@ def main():
                         bait_exhausted.discard(bait_last_name)
                     bait_switch_target = None
                 if new_state == 'WAITING' and state != 'WAITING':
+                    # fishing start: trigger one position detection
+                    force_detect_at = now + 0.03
+                    force_detect_reason = '开始钓鱼'
                     # new cast cycle: pre-cast water reference must be re-learned
                     bobber.clear_water_reference()
                     snap_lure = None
@@ -2780,6 +2940,29 @@ def main():
                     snap_lock_view = ''
                     snap_lock_prob_saved = False
                     snap_bite = None
+                if new_state == 'WAITING' and state != 'WAITING':
+                    # Returned to the start-fishing prompt without ever
+                    # entering the minigame: this cast is a failure.  Do not
+                    # keep/record its position; clear any remembered spot.
+                    if cast_pending and not cast_minigame:
+                        had = bobber.clear_success_memory('抛竿失败')
+                        cast_pending = False
+                        if had:
+                            print('[%.2f] 本次抛竿未进入抓鱼界面就回到抛竿界面 → 视为失败，清除成功位置记忆' % now)
+                        else:
+                            print('[%.2f] 本次抛竿未进入抓鱼界面就回到抛竿界面 → 视为失败（不记录位置）' % now)
+                if new_state == 'MINIGAME' and state != 'MINIGAME':
+                    # Successfully reached the fishing minigame: remember the
+                    # locked bobber landing position for this view/session.
+                    cast_pending = False
+                    cast_minigame = True
+                    try:
+                        _mem = bobber.remember_success_spot()
+                        if _mem is not None:
+                            print('[%.2f] 进入抓鱼界面 → 记住成功钓鱼位置: 视角=%s 归一化=(%.3f,%.3f)' % (
+                                now, _mem.get('view'), _mem.get('xn', 0.0), _mem.get('yn', 0.0)))
+                    except Exception:
+                        pass
                 if new_state == 'BOBBERING' or state == 'BOBBERING':
                     bobber.reset()
                     bite_presses = 0
@@ -2834,6 +3017,17 @@ def main():
                         mg_dial_miss_streak = 0
                         fast_ring_miss = 0
                         fast_fish_miss_since = 0.0
+                        # At minigame start bias the wedge search toward the
+                        # fish direction: on bright orange water, red water
+                        # reflections can otherwise win the initial global
+                        # detection and turn the wedge the wrong way.
+                        if fish is not None:
+                            vanilla_sector_hint = float(fish.get('angle_deg', 0.0))
+                            vanilla_sector_hint_time = now - 0.35
+                        else:
+                            vanilla_sector_hint = None
+                            vanilla_sector_hint_time = 0.0
+                        vanilla_sector_half = 25.0
                         mouse_driver.clear_pending()
                         last_init_shove = now
                         last_fish_p = None
@@ -2847,6 +3041,13 @@ def main():
                         vst['angle'] = None
                         vst['vel'] = 0.0
                         vst['wrong'] = 0
+                        vst['virt_active'] = False
+                        vst['virt_angle'] = 0.0
+                        vst['virt_time'] = 0.0
+                        vst['virt_anchor'] = 0.0
+                        vst['virt_half'] = 25.0
+                        vst['p_ref'] = None
+                        vst['p_ref_time'] = 0.0
                         if args.game_mode == 'auto':
                             play_mode = 'vanilla' if vanilla_sector is not None else 'mod'
                         else:
@@ -2862,6 +3063,20 @@ def main():
                     vanilla_release()
             if state != 'OTHER':
                 pending_continue = False
+
+            # Fishing-session memory lifetime: keep memory while fishing UI
+            # is detected; clear after 15 s with no fishing activity.
+            if (state in ('WAITING', 'BOBBERING', 'MINIGAME') or
+                    (prompts and (prompts.get('cast') or prompts.get('reel'))) or
+                    dial is not None):
+                last_fishing_seen = now
+            elif (bobber.success_memory is not None and
+                  now - last_fishing_seen > 15.0):
+                try:
+                    bobber.clear_success_memory('15秒无钓鱼')
+                    print('[%.2f] 15 秒未检测到钓鱼 → 清除成功钓鱼位置记忆' % now)
+                except Exception:
+                    pass
 
             # --- fast high-rate cropped capture while the dial is active ---
             if is_fast_frame and state != 'MINIGAME':
@@ -2933,17 +3148,103 @@ def main():
                     # wedge around the dial centre; keep the wedge centred on
                     # the fish and always turn the shortest angular direction.
                     mouse_driver.clear_pending()
+                    # Progress-confirmed wedge calibration: when the fish is
+                    # moving toward the dial centre, the wedge must currently
+                    # cover it.  Record that angle as the wedge reference, then
+                    # keep a virtual wedge angle (updated from A/D key motion)
+                    # so red-water reflections cannot pin the controller to a
+                    # false red blob when the real wedge turns pale/highlight.
+                    if fish is not None and not args.dry_run:
+                        try:
+                            _pv = float(fish.get('progress', 0.0))
+                            _fa = float(fish.get('angle_deg', 0.0))
+                            if vst['p_ref'] is None:
+                                vst['p_ref'] = _pv
+                                vst['p_ref_time'] = now
+                            else:
+                                _dtp = now - vst['p_ref_time']
+                                if _pv >= vst['p_ref'] + 0.035 and _dtp <= 0.8:
+                                    _old_v = (vst.get('virt_angle')
+                                              if vst.get('virt_active') else None)
+                                    vst['virt_active'] = True
+                                    vst['virt_angle'] = _fa % 360.0
+                                    vst['virt_time'] = now
+                                    vst['virt_anchor'] = _fa % 360.0
+                                    if (vanilla_sector is not None and
+                                            not vanilla_sector.get('held')):
+                                        vst['virt_half'] = vanilla_sector.get(
+                                            'half_deg', vst['virt_half'])
+                                    if (_old_v is None or
+                                            abs(((_fa - _old_v + 180.0) % 360.0) - 180.0) > 8.0):
+                                        print('[%.2f] 检测到鱼向中心移动 → 记录扇区基准角度 %.1f°' % (
+                                            now, _fa % 360.0))
+                                    vst['p_ref'] = _pv
+                                    vst['p_ref_time'] = now
+                                elif _pv < vst['p_ref'] or _dtp > 0.8:
+                                    vst['p_ref'] = _pv
+                                    vst['p_ref_time'] = now
+                        except Exception:
+                            pass
                     sec = vanilla_sector
+                    if vst.get('virt_active') and not args.dry_run:
+                        # integrate virtual wedge angle from the currently held
+                        # A/D key since the previous frame
+                        _dtv = max(0.0, min(0.25, now - vst.get('virt_time', now)))
+                        _hk = vst.get('held')
+                        _va = float(vst.get('virt_angle', 0.0))
+                        if _hk == 'A':
+                            _va -= vst.get('rate', 60.0) * _dtv
+                        elif _hk == 'D':
+                            _va += vst.get('rate', 60.0) * _dtv
+                        _va %= 360.0
+                        vst['virt_angle'] = _va
+                        vst['virt_time'] = now
+                        _sec_ok = (sec is not None and not sec.get('held'))
+                        if _sec_ok:
+                            _dist_sv = abs(
+                                ((float(sec['center_deg']) - _va + 180.0) %
+                                 360.0) - 180.0)
+                            if _dist_sv <= 40.0:
+                                # real red wedge agrees with virtual angle:
+                                # snap to it and use it directly
+                                vst['virt_angle'] = float(sec['center_deg']) % 360.0
+                                vst['virt_time'] = now
+                                vst['virt_half'] = sec.get('half_deg', vst['virt_half'])
+                            else:
+                                # red run far from known good wedge: water
+                                # reflection, reject it in favour of virtual
+                                sec = {'center_deg': vst['virt_angle'],
+                                       'half_deg': vst.get('virt_half', 25.0),
+                                       'width_deg': 2.0 * vst.get('virt_half', 25.0),
+                                       'score': 0.0, 'held': False,
+                                       'virtual': True}
+                        else:
+                            sec = {'center_deg': vst['virt_angle'],
+                                   'half_deg': vst.get('virt_half', 25.0),
+                                   'width_deg': 2.0 * vst.get('virt_half', 25.0),
+                                   'score': 0.0, 'held': False,
+                                   'virtual': True}
                     if fish is None or sec is None or args.dry_run:
-                        vanilla_release()
-                        trace_ctrl['mode'] = 'vanilla_wait'
-                        if sec is not None:
-                            trace_ctrl.update({
-                                'vanilla_sector_deg': sec['center_deg'],
-                                'vanilla_half_deg': sec['half_deg'],
-                            })
+                        hold_ok = (fish is None and not args.dry_run and
+                                   vst.get('held') is not None and
+                                   now - vst.get('last_fish_time', 0.0) <= 0.35)
+                        if hold_ok:
+                            trace_ctrl['mode'] = 'vanilla_hold_occlusion'
+                            if sec is not None:
+                                trace_ctrl['vanilla_sector_deg'] = sec['center_deg']
+                                trace_ctrl['vanilla_half_deg'] = sec['half_deg']
+                            trace_ctrl['vanilla_key'] = vst.get('held')
+                        else:
+                            vanilla_release()
+                            trace_ctrl['mode'] = 'vanilla_wait'
+                            if sec is not None:
+                                trace_ctrl.update({
+                                    'vanilla_sector_deg': sec['center_deg'],
+                                    'vanilla_half_deg': sec['half_deg'],
+                                })
                     else:
                         mg_success = True
+                        vst['last_fish_time'] = now
                         fa = float(fish['angle_deg'])
                         wa = float(sec['center_deg'])
                         half = max(3.0, float(sec.get('half_deg', 17.0)))
@@ -2964,25 +3265,6 @@ def main():
                         flip = bool(vst['flip'])
                         plus_key = 'A' if flip else 'D'
                         minus_key = 'D' if flip else 'A'
-                        # Adaptive A/D direction check: if held key moves the
-                        # wedge opposite to the assumed direction for several
-                        # frames, flip the mapping automatically.
-                        if (vst['held'] and now - vst['press_time'] > 0.06):
-                            exp = 1.0 if vst['held'] == plus_key else -1.0
-                            if vst['vel'] * exp < -18.0:
-                                vst['wrong'] += 1
-                            elif vst['vel'] * exp > 6.0:
-                                vst['wrong'] = 0
-                            if (vst['wrong'] >= 3 and
-                                    now - vst['last_flip'] > 0.8):
-                                vst['flip'] = not flip
-                                vst['last_flip'] = now
-                                vst['wrong'] = 0
-                                flip = bool(vst['flip'])
-                                plus_key = 'A' if flip else 'D'
-                                minus_key = 'D' if flip else 'A'
-                                vanilla_release()
-                                trace_ctrl['vanilla_flip'] = True
                         tol = max(2.0, min(7.0, half * 0.30))
                         # Predicted error after keyboard/input latency: wedge
                         # moving toward fish reduces err by vel*lead.
@@ -3024,6 +3306,10 @@ def main():
                             'vanilla_key': vst['held'],
                             'vanilla_flip': bool(vst['flip']),
                             'vanilla_tol': tol,
+                            'vanilla_virtual_deg': (round(vst['virt_angle'], 1)
+                                                    if vst.get('virt_active') else None),
+                            'vanilla_calibrated': bool(vst.get('virt_active')),
+                            'vanilla_rate': round(vst.get('rate', 60.0), 1),
                         })
                 elif fish is not None and dial is not None and last_fish_angle is not None and not args.dry_run:
                     # Closed-loop mouse tracking on the center->fish line.
@@ -3643,6 +3929,9 @@ def main():
                             print('[%.2f] 检测到抛竿提示 → 按 E 抛竿（已记录抛竿前水面参照）' % now
                                   if bobber.water_ref is not None else
                                   '[%.2f] 检测到抛竿提示 → 按 E 抛竿' % now)
+                            cast_pending = True
+                            cast_minigame = False
+                            cast_started_at = now
                             if not args.dry_run:
                                 tap_key('E')
             elif state == 'OTHER':

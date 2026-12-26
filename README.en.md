@@ -11,11 +11,23 @@
 > - Without BetterFishing (vanilla): automatic **vanilla A/D sector mode** — press A/D to rotate the red wedge and follow the fish using the shortest angular direction.
 > BetterFishing is now optional; only the pointer-ball mode needs it.
 
-> 🎣 **Bobber / bait tip**: The default bobber can work, but a **bright, high-contrast bobber/bait** that differs strongly from the water and background (e.g. bright yellow, fluorescent, red/white, or other vivid colors) is recommended. In dark water, fog, overcast or dusk scenes it produces a much more stable peak in the black/white, exposure and negative landing checks. The tool re-learns the current lure/bobber appearance before every cast, so no configuration change is needed after swapping it.
+> 🌊 **Fishing spot and bobber selection (important — read first)**:
+> - **Prefer a clean, open water surface with no floating debris, water plants, driftwood or rock reflections.** Floating objects, strong glare or complex reflections interfere with bobber locking and minigame recognition.
+> - **Use a bobber / lure color completely different from the fishing spot water and background** (for example white, blue or fluorescent colors on bright orange water; bright yellow or red/white on dark water). Do not use a bobber/lure close to the water color.
+> - The tool re-learns the current lure/bobber appearance before every cast; no configuration change is needed after swapping it. Applies to both vanilla and BetterFishing modes.
 
 > ⚠️ **Disclaimer**: This is an external screen-vision + simulated input tool. It does not read/write game memory or inject DLLs.
 > Using automation scripts in Fallout 76 may violate Bethesda's Terms of Service and could lead to account penalties — use at your own risk.
 > This is a personal open-source project; issues and PRs are welcome on GitHub.
+
+## Update summary
+
+- Improved night / dark-scene player view recognition (normal / reverse / facing).
+- Background V-key receiver: each fishing start and each V press triggers one position/player-box/landing-ROI/lure-position check; without V the stable view is kept.
+- Successful landing-position memory: within the same view and fishing UI session, a landing that reaches the minigame is remembered as an auxiliary bonus, but it never overrides a clearly confident current bobber peak; cleared on TAB exit, V view switch, 15 s without fishing, or a cast that returns to the start prompt without entering the minigame.
+- Black/white recognition: bottom prompt text, bait name and caught-fish OCR use black/white Otsu masks; pre/post landing detection adds a black/white difference feature.
+- Vanilla minigame improvements: red-wedge filtering against water reflections, virtual wedge calibration when the fish moves toward the centre, fixed A/D direction control, brief occlusion key hold; BetterFishing pointer-ball control preserved.
+- Anti-stuck minigame check: periodic full-frame dial verification with consecutive-miss exit so bright-water red reflections cannot leave the state stuck in MINIGAME.
 
 ---
 

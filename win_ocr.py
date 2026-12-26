@@ -298,6 +298,14 @@ def _ocr_candidates(crop, work_dir):
             g = cv2.cvtColor(variants[-1][1], cv2.COLOR_BGR2GRAY)
             _, bw = cv2.threshold(g, 100, 255, cv2.THRESH_BINARY)
             variants.append(('bin120', bw))
+            # Pure black/white Otsu variant (gold/white fish name -> white
+            # glyphs on black background), robust to brightness/tint changes.
+            try:
+                _, bwo = cv2.threshold(
+                    g, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+                variants.append(('otsu120', bwo))
+            except Exception:
+                pass
     if work_dir and not os.path.isdir(work_dir):
         try:
             os.makedirs(work_dir, exist_ok=True)
