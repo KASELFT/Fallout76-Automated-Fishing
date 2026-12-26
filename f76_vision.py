@@ -1895,6 +1895,7 @@ class BobberTracker:
         self.last_gray_ratio = (0.0, 0.0)
         self.last_model_ref = None
         self.last_model_patch = None
+        self.last_model_blocks = []
         self.last_model_stats = None
         self.last_model_base = None
         self.last_model_tex = None
@@ -2273,6 +2274,7 @@ class BobberTracker:
         self.disappear_since = None
         self.last_model_ref = None
         self.last_model_patch = None
+        self.last_model_blocks = []
         self.last_model_stats = None
         self.last_model_base = None
         self.last_model_tex = None
@@ -3548,6 +3550,7 @@ class BobberTracker:
                 _prob_best = None     # (prob, -tex, idx)
                 _max_prob = None
                 _max_tex = None
+                _blocks_snapshot = []
                 for _blk in self.model_blocks:
                     _cx = self.locked[0] + _blk['dx']
                     _cy = self.locked[1] + _blk['dy']
@@ -3609,6 +3612,13 @@ class BobberTracker:
                         (_tex is not None and _tex < 0.62 and
                          (_p is None or _p >= 0.30)))
                     _blk['active'] = _b_act
+                    _blocks_snapshot.append({
+                        'idx': _blk['idx'], 'dx': _blk['dx'], 'dy': _blk['dy'],
+                        'ref': rp, 'patch': cp, 'prob': _p, 'tex': _tex,
+                        'active': _b_act, 'frames': _blk['frames'],
+                        'hold': _blk['hold'] if _b_act else 0.0,
+                        'gray': _gclose,
+                    })
                     if _b_act:
                         if _blk['since'] is None:
                             _blk['since'] = now
@@ -3646,6 +3656,7 @@ class BobberTracker:
                 self._mb_gray = _any_gray
                 self._mb_prob = _max_prob
                 self._mb_tex = _max_tex
+                self.last_model_blocks = _blocks_snapshot
                 self.last_model_block = _bb['idx']
                 self.last_model_ref = _bb['ref']
                 self.last_model_patch = _bb['patch']

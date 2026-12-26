@@ -555,7 +555,7 @@ class VKeyReceiver:
 def _draw_model_view(bobber, state, now, frame_no):
     """Render ONLY what the bite model sees: grayscale center-disk patches."""
     canvas = np.full((720, 1280, 3), 16, dtype=np.uint8)
-    cv2.putText(canvas, 'MODEL VIEW ONLY - grayscale center disk (stretched rectangle), 5-frame history',
+    cv2.putText(canvas, 'MODEL VIEW ONLY - grayscale center disk, 5-frame history',
                 (20, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.66, (0, 255, 255), 2, cv2.LINE_AA)
     _blk = getattr(bobber, 'last_model_block', None)
     _bdx = getattr(bobber, 'last_model_block_dx', 0)
@@ -582,47 +582,45 @@ def _draw_model_view(bobber, state, now, frame_no):
     diff = np.where(disk, np.abs(cur_g.astype(np.int16) - ref_g.astype(np.int16)), 0)
     diff = np.clip(diff * 4, 0, 255).astype(np.uint8)
 
-    PW, PH = 300, 180
-
-    def enlarge(g, w=PW, h=PH):
-        # The model still uses the 64x64 center disk; the visual panel is
-        # stretched horizontally into a wide rectangle as requested.
-        img = cv2.resize(g, (w, h), interpolation=cv2.INTER_NEAREST)
+    def enlarge(g, w=300):
+        img = cv2.resize(g, (w, w), interpolation=cv2.INTER_NEAREST)
         bgr = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
-        cv2.rectangle(bgr, (1, 1), (w - 2, h - 2), (0, 255, 0), 2)
+        if w == 300:
+            cv2.circle(bgr, (150, 150),
+                       int(round(26 * 300 / 64.0)), (0, 255, 0), 2)
         return bgr
 
-    p_ref = enlarge(ref_m, PW, PH)
-    p_cur = enlarge(cur_m, PW, PH)
-    p_dif = enlarge(diff, PW, PH)
-    y0p = 80
-    canvas[y0p:y0p + PH, 20:20 + PW] = p_ref
-    canvas[y0p:y0p + PH, 340:340 + PW] = p_cur
-    canvas[y0p:y0p + PH, 660:660 + PW] = p_dif
+    p_ref = enlarge(ref_m, 300)
+    p_cur = enlarge(cur_m, 300)
+    p_dif = enlarge(diff, 300)
+    canvas[80:380, 20:320] = p_ref
+    canvas[80:380, 340:640] = p_cur
+    canvas[80:380, 660:960] = p_dif
     ref_lbl = ('REF R (post-cast water est.)'
                if getattr(bobber, 'water_ref_postcast', False)
                else 'REF R (pre-cast water)')
-    for x, txt in [(20, ref_lbl), (340, 'CURRENT C (center disk -> rectangle)'),
+    for x, txt in [(20, ref_lbl), (340, 'CURRENT C (center disk only)'),
                    (660, '|C - R| x4 (model residual)')]:
-        cv2.putText(canvas, txt, (x, y0p + PH + 28), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
+        cv2.putText(canvas, txt, (x, 405), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
                     (0, 255, 255), 1, cv2.LINE_AA)
-    # 5-frame history strip (center disk stretched to a wide rectangle)
+    # 5-frame history strip (also center-disk-only grayscale)
     hist = list(bobber.patch_history)[-5:]
-    cv2.putText(canvas, 'HISTORY (last 5 frames, oldest -> newest, center disk -> rectangle)',
-                (20, y0p + PH + 68), cv2.FONT_HERSHEY_SIMPLEX, 0.58, (0, 255, 255), 1, cv2.LINE_AA)
-    TW, TH = 120, 68
+    cv2.putText(canvas, 'HISTORY (last 5 frames, oldest -> newest, center disk only)',
+                (20, 445), cv2.FONT_HERSHEY_SIMPLEX, 0.58, (0, 255, 255), 1, cv2.LINE_AA)
     for k, hp in enumerate(hist):
         hg = cv2.cvtColor(hp, cv2.COLOR_BGR2GRAY)
         hm = np.where(disk, hg, 0).astype(np.uint8)
-        thumb = cv2.resize(hm, (TW, TH), interpolation=cv2.INTER_NEAREST)
+        thumb = cv2.resize(hm, (118, 118), interpolation=cv2.INTER_NEAREST)
         bgr = cv2.cvtColor(thumb, cv2.COLOR_GRAY2BGR)
-        x = 20 + k * 130
-        yt = y0p + PH + 88
-        canvas[yt:yt + TH, x:x + TW] = bgr
+        x = 20 + k * 128
+        canvas[465:583, x:x + 118] = bgr
         color = (0, 255, 255) if k == len(hist) - 1 else (140, 140, 140)
-        cv2.rectangle(canvas, (x, yt), (x + TW - 1, yt + TH - 1), color, 2 if k == len(hist) - 1 else 1)
-        cv2.putText(canvas, ('t' if k == len(hist) - 1 else 't-%d' % (len(hist) - 1 - k)),
-                    (x + 4, yt + 17), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1, cv2.LINE_AA)
+        cv2.rectangle(canvas, (x, 465), (x + 117, 582), color,
+                      2 if k == len(hist) - 1 else 1)
+        cv2.putText(canvas, ('t' if k == len(hist) - 1 else
+                             't-%d' % (len(hist) - 1 - k)),
+                    (x + 4, 482), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1,
+                    cv2.LINE_AA)
     # metrics panel
     st = bobber.last_model_stats
     base = bobber.last_model_base
@@ -670,6 +668,52 @@ def _draw_model_view(bobber, state, now, frame_no):
     return canvas
 
 
+def _draw_model_blocks_row(bobber, canvas, y0=390):
+    """Draw the 3x3 block-model visions (circular center disk per block)."""
+    cv2.putText(canvas,
+                'MODEL BLOCKS 3x3 - each region center-disk view (yellow=active/bite, green=normal)',
+                (16, y0 + 18), cv2.FONT_HERSHEY_SIMPLEX, 0.52,
+                (0, 255, 255), 1, cv2.LINE_AA)
+    blocks = getattr(bobber, 'last_model_blocks', None) or []
+    if not blocks:
+        cv2.putText(canvas, 'waiting for block models...', (20, y0 + 60),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 200, 255), 1,
+                    cv2.LINE_AA)
+        return
+    yy, xx = np.ogrid[:64, :64]
+    disk = ((xx - 32) ** 2 + (yy - 32) ** 2) <= (26 ** 2)
+    cell = 116
+    sz = 92
+    for k, b in enumerate(blocks[:9]):
+        x = 14 + k * cell
+        y = y0 + 30
+        p = b.get('patch')
+        if p is not None:
+            g = cv2.cvtColor(p, cv2.COLOR_BGR2GRAY)
+            g = np.where(disk, g, 0).astype(np.uint8)
+            img = cv2.resize(g, (sz, sz), interpolation=cv2.INTER_NEAREST)
+            bgr = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+            canvas[y:y + sz, x:x + sz] = bgr
+        else:
+            cv2.rectangle(canvas, (x, y), (x + sz - 1, y + sz - 1),
+                          (60, 60, 60), -1)
+        act = bool(b.get('active'))
+        col = (0, 255, 255) if act else (0, 180, 0)
+        cv2.circle(canvas, (x + sz // 2, y + sz // 2),
+                   int(round(26 * sz / 64.0)), col, 2 if act else 1)
+        pr = b.get('prob')
+        txt = '#%d %s' % (
+            int(b.get('idx', k)) + 1,
+            ('%.2f' % pr) if pr is not None else '--')
+        cv2.putText(canvas, txt, (x + 2, y + sz + 17),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.44, col, 1, cv2.LINE_AA)
+        cv2.putText(canvas, 'dx%+d dy%+d' % (int(b.get('dx', 0)),
+                                             int(b.get('dy', 0))),
+                    (x + 2, y + sz + 32),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.34, (170, 170, 170), 1,
+                    cv2.LINE_AA)
+
+
 def _dial_ring_coverage(frame, cx, cy, r, n=90):
     """Quick check that the outer gold dial ring is still present.
 
@@ -706,7 +750,7 @@ def _draw_live_preview(frame, state, prompts, dial, fish, ball, binfo,
                        bobber, bait_name, now, frame_no, play_mode=None,
                        vanilla_sector=None, fast_rect=None):
     """Compact always-on live preview: recognition overlay + model view."""
-    W, H = 1080, 370
+    W, H = 1080, 540
     canvas = np.full((H, W, 3), 16, dtype=np.uint8)
     lx, ly, lw, lh = 10, 10, 640, 360
     sh, sw = frame.shape[:2]
@@ -883,6 +927,11 @@ def _draw_live_preview(frame, state, prompts, dial, fish, ball, binfo,
         cv2.putText(canvas, ln, (mx + 2, yy), cv2.FONT_HERSHEY_SIMPLEX,
                     0.42, (235, 235, 235), 1, cv2.LINE_AA)
         yy += 22
+    # Per-block model visions (3x3 multi-block ensemble).
+    try:
+        _draw_model_blocks_row(bobber, canvas, 376)
+    except Exception:
+        pass
     # Clickable SNAPSHOT tab button in the top-right corner.
     cv2.rectangle(canvas, (W - 152, 6), (W - 8, 32), (0, 120, 120), -1)
     cv2.putText(canvas, 'SNAPSHOT', (W - 141, 25),
@@ -1110,8 +1159,8 @@ class LivePreview:
                 x = max(0, cx + cw - outer_w - 12)
                 y = max(0, cy + 12)
             return x, y, outer_w, outer_h
-        aspect = 1080.0 / 370.0
-        max_inner_h = 370
+        aspect = 1080.0 / 540.0
+        max_inner_h = 540
         max_inner_w = 1080
         if cw > 0 and ch > 0:
             max_inner_h = min(max_inner_h, max(140, int(ch * 0.36)))
