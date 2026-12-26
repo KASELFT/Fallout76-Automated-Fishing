@@ -1217,6 +1217,7 @@ class BobberTracker:
             self.model_base_samples = []
             self.patch_history = []
             self.model_blocks = []
+            self._highlight_block_idx = None
             self.prob_history = []
             self.model_hit_streak = 0
             self.disappear_frames = 0
@@ -1891,6 +1892,7 @@ class BobberTracker:
         self.model_base = None
         self.patch_history = []
         self.model_blocks = []
+        self._highlight_block_idx = None
         self.prob_history = []
         self.model_hit_streak = 0
         self.strong_hit_streak = 0
@@ -2239,6 +2241,7 @@ class BobberTracker:
         self.model_base_samples = []
         self.patch_history = []
         self.model_blocks = []
+        self._highlight_block_idx = None
         self.prob_history = []
         self.model_hit_streak = 0
         self.disappear_frames = 0
@@ -2272,6 +2275,7 @@ class BobberTracker:
         self.model_base_samples = []
         self.patch_history = []
         self.model_blocks = []
+        self._highlight_block_idx = None
         self.prob_history = []
         self.model_hit_streak = 0
         self.disappear_frames = 0
@@ -3236,6 +3240,7 @@ class BobberTracker:
                 self.model_base_samples = []
                 self.patch_history = []
                 self.model_blocks = []
+                self._highlight_block_idx = None
                 self.prob_history = []
                 self.model_hit_streak = 0
                 self.disappear_frames = 0
@@ -3419,6 +3424,7 @@ class BobberTracker:
                     self.model_base_samples = []
                     self.patch_history = []
                     self.model_blocks = []
+                    self._highlight_block_idx = None
                     self.prob_history = []
                     self.model_hit_streak = 0
                     self.disappear_frames = 0
@@ -3532,6 +3538,7 @@ class BobberTracker:
                 bm = self.bite_model
                 if not hasattr(self, 'model_blocks') or self.model_blocks is None:
                     self.model_blocks = []
+                    self._highlight_block_idx = None
                 _roi_now = tuple(self.roi)
                 if (not self.model_blocks or
                         getattr(self, '_model_blocks_roi', None) != _roi_now):
@@ -3702,6 +3709,27 @@ class BobberTracker:
                 self._mb_gray = _any_gray
                 self._mb_prob = _max_prob
                 self._mb_tex = _max_tex
+                # Preview highlight policy: many overlapping blocks can see
+                # the same bite simultaneously.  Detection still uses ANY
+                # active block, but visually highlight only the strongest
+                # active block (with hysteresis) so the preview does not show
+                # a large flickering yellow area.
+                _hl_idx = None
+                if self._mb_active and _bb['active']:
+                    _prev_hl = getattr(self, '_highlight_block_idx', None)
+                    if (_prev_hl is not None and
+                            0 <= _prev_hl < len(self.model_blocks) and
+                            self.model_blocks[_prev_hl].get('active') and
+                            self.model_blocks[_prev_hl].get('frames', 0) >=
+                            max(1, _bb.get('frames', 1) - 2)):
+                        _hl_idx = _prev_hl
+                    else:
+                        _hl_idx = _bb['idx']
+                self._highlight_block_idx = _hl_idx
+                for _snap in _blocks_snapshot:
+                    _snap['active_raw'] = bool(_snap.get('active'))
+                    _snap['active'] = bool(_hl_idx is not None and
+                                           _snap.get('idx') == _hl_idx)
                 self.last_model_blocks = _blocks_snapshot
                 self.last_model_block = _bb['idx']
                 self.last_model_ref = _bb['ref']
