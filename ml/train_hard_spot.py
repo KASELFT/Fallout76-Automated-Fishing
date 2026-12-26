@@ -162,6 +162,12 @@ def main():
                     help='glob of capture.npz files to mix in (default local_artifacts/*/capture.npz)')
     ap.add_argument('--generic-n-each', type=int, default=5,
                     help='extra generic flow/action sequences per class (0=off)')
+    ap.add_argument('--save-data', default='',
+                    help='save extracted features/labels to this .npz')
+    ap.add_argument('--extract-only', action='store_true',
+                    help='only extract/save data, do not train')
+    ap.add_argument('--combine-glob', default='',
+                    help='append other saved hard-spot .npz datasets before training')
     args = ap.parse_args()
     sess = args.session
     times_info = json.load(open(os.path.join(sess, 'times.json'), encoding='utf-8'))
@@ -455,6 +461,25 @@ def main():
     Xtr = np.stack(Xtr).astype(np.float32); ytr = np.array(ytr, np.float32)
     Xva = np.stack(Xva).astype(np.float32) if Xva else np.zeros((0, FEATURE_DIM), np.float32)
     yva = np.array(yva, np.float32)
+    if args.combine_glob:
+        for f in sorted(glob.glob(args.combine_glob)):
+            if os.path.abspath(f) == os.path.abspath(args.save_data or ''):
+                continue
+            try:
+                z = np.load(f)
+                Xtr = np.concatenate([Xtr, z['Xtr'].astype(np.float32)])
+                ytr = np.concatenate([ytr, z['ytr'].astype(np.float32)])
+                Xva = np.concatenate([Xva, z['Xva'].astype(np.float32)])
+                yva = np.concatenate([yva, z['yva'].astype(np.float32)])
+                print('combined', os.path.basename(f), len(z['Xtr']), len(z['Xva']))
+            except Exception as ex:
+                print('combine skip', f, ex)
+    if args.save_data:
+        os.makedirs(os.path.dirname(args.save_data) or '.', exist_ok=True)
+        np.savez(args.save_data, Xtr=Xtr, ytr=ytr, Xva=Xva, yva=yva)
+        print('saved dataset ->', args.save_data)
+    if args.extract_only:
+        return
     print('samples train=%d pos=%d | val=%d pos=%d | val_casts=%s' % (
         len(Xtr), int(ytr.sum()), len(Xva), int(yva.sum()), sorted(val_ids)))
 

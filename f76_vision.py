@@ -4132,9 +4132,9 @@ class BobberTracker:
         # A real bite must visually remove the bobber.  ref_gone alone could
         # become true while the bobber is still visible (flowing acid water
         # changes water_diff/color_diff), which caused false hook presses.
+        _absence_color = bool((not present) or self.miss_frames >= 2)
         visually_gone = bool((self._center_gone_streak >= 2) or
-                             (not present) or self.miss_frames >= 2 or
-                             (not chroma_reliable and corr_low))
+                             ((_absence_color or not chroma_reliable) and corr_low))
         if not visually_gone:
             # Hard water / fake jitter with the bobber still visible: do not
             # light any model block yellow or report a yellow cluster, even
