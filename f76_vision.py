@@ -96,6 +96,11 @@ class Vision:
         self.msg_no_bait = imread(os.path.join(template_dir, 'msg_no_bait.png'), cv2.IMREAD_COLOR)
         self._bait_mask_cache = {}
         self._msg_mask_cache = {}
+        # Adaptive UI-font scale hints (Microsoft Store / custom HUD sizes).
+        self._prompt_scale_hint = None
+        self._bait_scale_hint = None
+        self._last_prompt_wide = 0.0
+        self._last_bait_wide = 0.0
 
     # ---------------- prompt / state detection ----------------
     def _prompt_template(self, kind: str, scale: float):
@@ -106,6 +111,35 @@ class Vision:
                 tm = cv2.resize(tm, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
             self._scaled_cache[key] = _text_mask(tm)
         return self._scaled_cache[key]
+
+    @staticmethod
+    def _wide_scales(base_scales, hint=None):
+        """Candidate template scales beyond the default +-10% range."""
+        base = 1.0
+        try:
+            base = float(np.median(list(base_scales))) if base_scales else 1.0
+        except Exception:
+            base = 1.0
+        out = []
+        if hint:
+            out.append(float(hint))
+        for f in (0.62, 0.70, 0.78, 0.86, 0.94, 1.06, 1.14,
+                  1.22, 1.32, 1.42, 1.54, 1.68, 1.84, 2.00):
+            out.append(base * f)
+        return out
+
+    @staticmethod
+    def _merge_scales(*lists):
+        out = []
+        for arr in lists:
+            for v in arr:
+                v = float(v)
+                if v <= 0.05:
+                    continue
+                if any(abs(v - u) < max(0.012, u * 0.018) for u in out):
+                    continue
+                out.append(v)
+        return out
 
     def match_prompt(self, frame, kind: str, scales):
         """Best template match of a bottom button-hint prompt.
@@ -133,8 +167,46 @@ class Vision:
         # 4K/fullscreen: downscale the whole frame before template matching;
         # this keeps the BOBBERING/bite loop fast enough to hook fish in time.
         fr, scs, s = _ui_downscale(frame, scales)
-        cs, cl, csc = self.match_prompt(fr, 'cast', scs)
-        rs, rl, rsc = self.match_prompt(fr, 'reel', scs)
+        # Fast path: once the HUD font scale was discovered, test only that
+        # scale first (2 template matches instead of 10-30).
+        if self._prompt_scale_hint:
+            hs = [self._prompt_scale_hint]
+            hcs, hcl, hcsc = self.match_prompt(fr, 'cast', hs)
+            hrs, hrl, hrsc = self.match_prompt(fr, 'reel', hs)
+            if max(hcs, hrs) >= self.PROMPT_THRESHOLD:
+                cs, cl, csc = hcs, hcl, hcsc
+                rs, rl, rsc = hrs, hrl, hrsc
+                if s != 1.0:
+                    cl = (int(round(cl[0] / s)), int(round(cl[1] / s)))
+                    rl = (int(round(rl[0] / s)), int(round(rl[1] / s)))
+                    csc = csc / s; rsc = rsc / s
+                return {
+                    'cast': True, 'reel': rs >= self.PROMPT_THRESHOLD,
+                    'cast_score': cs, 'cast_loc': cl, 'cast_scale': csc,
+                    'reel_score': rs, 'reel_loc': rl, 'reel_scale': rsc,
+                }
+        fast = self._merge_scales(list(scs), [self._prompt_scale_hint]
+                                  if self._prompt_scale_hint else [])
+        cs, cl, csc = self.match_prompt(fr, 'cast', fast)
+        rs, rl, rsc = self.match_prompt(fr, 'reel', fast)
+        # Microsoft Store / Game Pass / custom HUD can use a larger or smaller
+        # font scale than the default +-10%.  Fall back to a wide scale sweep
+        # (throttled while IDLE) and remember the discovered scale.
+        if max(cs, rs) < max(0.70, self.PROMPT_THRESHOLD - 0.06):
+            now = time.time()
+            if now - self._last_prompt_wide >= 0.35:
+                self._last_prompt_wide = now
+                wide = self._merge_scales(
+                    self._wide_scales(scs), fast)
+                wcs, wcl, wcsc = self.match_prompt(fr, 'cast', wide)
+                wrs, wrl, wrsc = self.match_prompt(fr, 'reel', wide)
+                if wcs > cs:
+                    cs, cl, csc = wcs, wcl, wcsc
+                if wrs > rs:
+                    rs, rl, rsc = wrs, wrl, wrsc
+                best_sc = csc if cs >= rs else rsc
+                if max(cs, rs) >= self.PROMPT_THRESHOLD:
+                    self._prompt_scale_hint = float(best_sc)
         if s != 1.0:
             cl = (int(round(cl[0] / s)), int(round(cl[1] / s)))
             rl = (int(round(rl[0] / s)), int(round(rl[1] / s)))
@@ -144,7 +216,9 @@ class Vision:
             'cast': cs >= self.PROMPT_THRESHOLD,
             'reel': rs >= self.PROMPT_THRESHOLD,
             'cast_score': cs, 'cast_loc': cl,
+            'cast_scale': csc,
             'reel_score': rs, 'reel_loc': rl,
+            'reel_scale': rsc,
         }
 
     @staticmethod
@@ -364,10 +438,10 @@ class Vision:
     def detect_bait(self, frame, scales):
         """Identify the currently selected bait name from the bottom bar.
 
-        Returns {'name': 'common'|'improved'|'superb'|None, 'score': float,
-                 'scores': {...}, 'loc': (x,y)}
-        Only matches the Chinese bait-name words, ignoring star/atom markers and
-        the (count) digits next to them.
+        Supports both layouts:
+          Steam/Xbox:  A) ★ 普通鱼饵 (37)(D)
+          Microsoft Store: A) 鱼饵 - 普通 (181)(D)
+        and adapts to larger/smaller HUD font scales.
         """
         if not self.bait_templates:
             return {'name': None, 'score': 0.0, 'scores': {}, 'loc': (0, 0)}
@@ -375,43 +449,81 @@ class Vision:
         h, w = fr.shape[:2]
         y0 = int(h * 0.86)
         roi = fr[y0:h, :, :]
-        fm = _text_mask(roi)  # black/white text mask
-        best_name = None; best_score = -1.0; best_loc = (0, 0)
-        scores = {}
-        for name, tmpl in self.bait_templates.items():
-            # Match both the full label and only the first two distinctive
-            # characters (普通/改良/卓越).  Translation/tag mods that add star
-            # or atom symbols around/inside the label still match the prefix.
-            variants = [('full', tmpl)]
-            cut = max(8, int(tmpl.shape[1] * 0.55))
-            variants.append(('prefix', tmpl[:, :cut]))
-            nm = -1.0; nl = (0, 0)
-            for vtag, vt in variants:
-                for sc in scs:
-                    key = (name, vtag, round(sc, 3))
-                    if key not in self._bait_mask_cache:
-                        self._bait_mask_cache[key] = \
-                            self._bait_template_mask(vt, sc)
-                    tm = self._bait_mask_cache[key]
-                    th, tw = tm.shape[:2]
-                    if th > fm.shape[0] or tw > fm.shape[1]:
-                        continue
-                    res = cv2.matchTemplate(fm, tm, cv2.TM_CCORR_NORMED)
-                    _, mx, _, loc = cv2.minMaxLoc(res)
-                    if mx > nm:
-                        nm = float(mx)
-                        nl = (int(loc[0]), int(loc[1] + y0))
-            scores[name] = nm
-            if nm > best_score:
-                best_score = nm; best_name = name; best_loc = nl
+        fm = _text_mask(roi)
+        base_scores = {}
+
+        def run_scales(scale_list, prefix_only=False):
+            res_scores = dict(base_scores)
+            best_name = None; best_score = -1.0; best_loc = (0, 0)
+            best_scale = None
+            for name, tmpl in self.bait_templates.items():
+                variants = []
+                if not prefix_only:
+                    variants.append(('full', tmpl))
+                cut = max(8, int(tmpl.shape[1] * 0.55))
+                variants.append(('prefix', tmpl[:, :cut]))
+                nm = res_scores.get(name, -1.0); nl = (0, 0)
+                nsc = None
+                for vtag, vt in variants:
+                    for sc in scale_list:
+                        key = (name, vtag, round(sc, 3))
+                        if key not in self._bait_mask_cache:
+                            self._bait_mask_cache[key] = \
+                                self._bait_template_mask(vt, sc)
+                        tm = self._bait_mask_cache[key]
+                        th, tw = tm.shape[:2]
+                        if th > fm.shape[0] or tw > fm.shape[1]:
+                            continue
+                        res = cv2.matchTemplate(fm, tm, cv2.TM_CCORR_NORMED)
+                        _, mx, _, loc = cv2.minMaxLoc(res)
+                        if mx > nm:
+                            nm = float(mx)
+                            nl = (int(loc[0]), int(loc[1] + y0))
+                            nsc = sc
+                res_scores[name] = nm
+                if nm > best_score:
+                    best_score = nm; best_name = name; best_loc = nl
+                    best_scale = nsc
+            return res_scores, best_name, best_score, best_loc, best_scale
+
+        # Fast path: once a HUD font scale is known, match only that scale.
+        if self._bait_scale_hint:
+            scores, best_name, best_score, best_loc, best_scale = \
+                run_scales([self._bait_scale_hint])
+            ordered = sorted(scores.values(), reverse=True)
+            accepted = not (len(ordered) >= 2 and (
+                ordered[0] < 0.72 or ordered[0] - ordered[1] < 0.03))
+            if accepted:
+                if s != 1.0 and best_loc:
+                    best_loc = (int(round(best_loc[0] / s)),
+                                int(round(best_loc[1] / s)))
+                return {'name': best_name, 'score': best_score,
+                        'scores': scores, 'loc': best_loc}
+        fast = self._merge_scales(list(scs), [self._bait_scale_hint]
+                                  if self._bait_scale_hint else [])
+        scores, best_name, best_score, best_loc, best_scale = run_scales(fast)
+        ordered = sorted(scores.values(), reverse=True)
+        accepted = not (len(ordered) >= 2 and (
+            ordered[0] < 0.72 or ordered[0] - ordered[1] < 0.03))
+        if not accepted:
+            now = time.time()
+            if now - self._last_bait_wide >= 0.50:
+                self._last_bait_wide = now
+                wide = self._merge_scales(
+                    self._wide_scales(scs), fast)
+                scores, best_name, best_score, best_loc, best_scale = \
+                    run_scales(wide, prefix_only=True)
+                ordered = sorted(scores.values(), reverse=True)
+                accepted = not (len(ordered) >= 2 and (
+                    ordered[0] < 0.72 or ordered[0] - ordered[1] < 0.03))
+                if accepted and best_scale:
+                    self._bait_scale_hint = float(best_scale)
         if s != 1.0 and best_loc:
             best_loc = (int(round(best_loc[0] / s)),
                         int(round(best_loc[1] / s)))
-        # Distinguish from other names: require decent score and margin.
-        ordered = sorted(scores.values(), reverse=True)
-        if len(ordered) >= 2 and (ordered[0] < 0.72 or ordered[0] - ordered[1] < 0.03):
-            return {'name': None, 'score': ordered[0], 'scores': scores,
-                    'loc': best_loc}
+        if not accepted:
+            return {'name': None, 'score': ordered[0] if ordered else 0.0,
+                    'scores': scores, 'loc': best_loc}
         return {'name': best_name, 'score': best_score, 'scores': scores,
                 'loc': best_loc}
 
@@ -432,7 +544,11 @@ class Vision:
         roi = fr[0:y1, :, :]
         fm = self._yellow_text_mask(roi, 1.0)
         base = h / 1440.0
-        msg_scales = [base * f for f in (0.80, 0.85, 0.90, 0.95, 1.0, 1.05, 1.10, 1.15, 1.20)]
+        msg_scales = [base * f for f in (0.70, 0.80, 0.90, 0.95, 1.0,
+                                         1.05, 1.10, 1.20, 1.35, 1.50, 1.70)]
+        _hint = self._prompt_scale_hint or self._bait_scale_hint
+        if _hint:
+            msg_scales.append(float(_hint))
         best = (-1.0, (0, 0))
         for sc in msg_scales:
             key = round(sc, 3)

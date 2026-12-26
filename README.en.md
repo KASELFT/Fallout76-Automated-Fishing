@@ -16,7 +16,7 @@ External screen-vision + keyboard/mouse automation for fishing in Fallout 76. It
 
 - Detects the bottom prompts `E) Cast` / `E) Reel In`, the minigame dial and the reward label;
 - Casts, detects a real bite when the bobber disappears, presses E to hook, and plays the vanilla A/D minigame;
-- Manages common/improved/superb bait (stop when empty or switch automatically);
+- Manages common/improved/superb bait (stop when empty or switch automatically); supports both Steam `普通鱼饵` and Microsoft Store `鱼饵 - 普通` HUD layouts with adaptive UI font scaling;
 - Logs catches to `caught_fish.txt`;
 - Supports normal, reverse and facing fishing camera views;
 - Optional live preview shows the 7x5 (35) circular model views and detection state.
