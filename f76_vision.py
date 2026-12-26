@@ -4016,8 +4016,16 @@ class BobberTracker:
                         self.center_diff_base = float(np.median(self._center_base_samples))
                         self._center_base_samples = []
                 else:
-                    _cthr = max(3.5, self.center_diff_base * 0.36)
-                    center_gone = bool(center_diff < _cthr)
+                    # On dark/low-contrast scenes the floating-baseline
+                    # center_diff can be only ~5, so an absolute floor of 3.5
+                    # made ordinary ripples count as "gone".  Only use this
+                    # gate when the baseline has real contrast (>=8), with a
+                    # relative threshold and a smaller floor.
+                    if self.center_diff_base >= 8.0:
+                        _cthr = max(2.0, self.center_diff_base * 0.36)
+                        center_gone = bool(center_diff < _cthr)
+                    else:
+                        center_gone = False
                     self._center_gone_streak = (self._center_gone_streak + 1
                                                 if center_gone else 0)
                     if not center_gone and not self.triggered:
