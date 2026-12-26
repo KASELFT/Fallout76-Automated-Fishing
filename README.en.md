@@ -19,8 +19,8 @@
 
 ## Update summary
 
-- **Bite model is now a 3×3 multi-region ensemble**: the area around the locked bobber is split into 9 blocks of 64×64, each with an independent model instance (reference, 5-frame history, floating baseline, probability); any block with a sustained bite triggers the hook.
-- **Circular model view restored**, and the LIVE preview adds `MODEL BLOCKS 3x3`: all 9 regions are shown as circular center-disk model views with probability and offset (yellow = active/triggered block).
+- **Bite model is now a 4×3 = 12-block full-ROI ensemble**: the entire landing selection box of the current view is tiled with 64×64 blocks (edge blocks flush with the box boundary), each with an independent model instance (reference, 5-frame history, floating baseline, probability); any block with a sustained bite triggers the hook.
+- **Circular model view restored**, and the LIVE preview adds `MODEL BLOCKS 4x3`: all 12 regions are shown as circular center-disk model views with probability and offset (yellow = active/triggered block).
 - **Vanilla A/D wedge improvements**: radial color/brightness anomaly wedge detection resistant to bright-water reflections; virtual wedge reference calibration; outward-running/progress-drop drift detection with radial re-detection first and sweep fallback; fast-fish angular-velocity feed-forward, adaptive tighter tolerance and early braking.
 - **V key and position detection**: background V-key receiver; each fishing start and each V press triggers one view/player-box/ROI/lure-position check; without V the stable view is kept.
 - **Successful fishing position memory**: within the same view/session, a landing that reaches the minigame is remembered as an auxiliary bonus but never overrides a clearly confident current peak; cleared on TAB, V view switch, 15 s without fishing, or a cast that fails back to the start prompt.
@@ -105,7 +105,7 @@ After casting, switch between the normal, reverse and facing-player views; the s
 ## Features
 
 - **Live preview window**: an always-on-top, non-activating window with its own GUI thread (never becomes "Not Responding" when vision/capture stalls):
-  - **LIVE view** (default): left = game frame with recognition overlays (state, prompt scores, bait, fixed ROI, **real-time orange player-character bounding box**, bobber lock, dial/fish, wedge direction); the player box is labelled `player normal/reverse/facing` when a silhouette is detected, or `player(est) ...` with the prior box when a dark frame temporarily hides the silhouette; right = circular model view of the current best/triggering block (grayscale center disk, 5-frame history, residual) plus `PROB / TX / HOLD / WD / CD / corr / PATCH / VOTE / LOCK METHOD`; below the preview, `MODEL BLOCKS 3x3` shows all 9 region center-disk model views with per-block probability and offset (yellow = active/triggered);
+  - **LIVE view** (default): left = game frame with recognition overlays (state, prompt scores, bait, fixed ROI, **real-time orange player-character bounding box**, bobber lock, dial/fish, wedge direction); the player box is labelled `player normal/reverse/facing` when a silhouette is detected, or `player(est) ...` with the prior box when a dark frame temporarily hides the silhouette; right = circular model view of the current best/triggering block (grayscale center disk, 5-frame history, residual) plus `PROB / TX / HOLD / WD / CD / corr / PATCH / VOTE / LOCK METHOD`; below the preview, `MODEL BLOCKS 4x3` shows all 12 region center-disk model views with per-block probability and offset (yellow = active/triggered);
   - **SNAPSHOT view**: click the top-right `SNAPSHOT` tab to show the complete live `fishing_snapshot.png` content (lure/game view, six landing checks, before/after patch comparison and model view), refreshed at ~3 fps; the `fishing_snapshot.png` file is updated live too; click the top-left `LIVE` tab to return;
   - SNAPSHOT mode resizes automatically (beside the game when windowed; top-right with capture self-masking when fullscreen);
   - Start in snapshot mode with `--preview-mode snapshot`; disable with `--no-preview`.
@@ -143,7 +143,7 @@ After casting, switch between the normal, reverse and facing-player views; the s
   - Golden/bright water uses small bobber appearance templates (`ml/weights/bobber_tpl_*.png`) as fallback.
 - **Multi-region parallel grayscale bite model (included in this repo)**:
   - `ml/weights/bite_model.npz`: `45 → 32(ReLU) → 1(sigmoid)`, ~1500 params, pure NumPy inference;
-  - The area around the locked bobber is divided into a **3×3 grid of 9 blocks** of 64×64 (36 px step);
+  - The entire landing selection box of the current view is tiled into a **4×3 grid of 12 blocks** of 64×64 (edge blocks flush with the ROI boundary, covering the full box);
   - Every block is an independent model instance: independent pre-cast reference, 5-frame history, floating baseline, probability/texture/disappear frames;
   - **ANY block** meeting the bite condition triggers the hook — no longer dependent on the single center block;
   - Each block uses only the center disk over the last 5 frames: grayscale residual, center texture, frame-to-frame motion; no color;

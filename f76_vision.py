@@ -3528,21 +3528,48 @@ class BobberTracker:
                 bm = self.bite_model
                 if not hasattr(self, 'model_blocks') or self.model_blocks is None:
                     self.model_blocks = []
-                if not self.model_blocks:
-                    _step = 36
+                _roi_now = tuple(self.roi)
+                if (not self.model_blocks or
+                        getattr(self, '_model_blocks_roi', None) != _roi_now):
+                    # Tile the ENTIRE active landing ROI (per view) with a
+                    # 4x3 = 12 block grid of 64x64 patches.  Columns/rows are
+                    # spaced so the patches fully cover the ROI rectangle
+                    # (step <= 64 px, edge patches flush with ROI edges).
+                    _sh0, _sw0 = small.shape[:2]
+                    _rx0 = max(0.0, float(self.roi[0]) * _sw0)
+                    _ry0 = max(0.0, float(self.roi[1]) * _sh0)
+                    _rx1 = min(float(_sw0), float(self.roi[2]) * _sw0)
+                    _ry1 = min(float(_sh0), float(self.roi[3]) * _sh0)
+                    _bw = max(1.0, _rx1 - _rx0)
+                    _bh = max(1.0, _ry1 - _ry0)
+                    _cols, _rows = 4, 3
+                    _half = bm['patch_size'] / 2.0
+                    _xlo = _rx0 + min(_half, _bw / 2.0)
+                    _xhi = _rx1 - min(_half, _bw / 2.0)
+                    _ylo = _ry0 + min(_half, _bh / 2.0)
+                    _yhi = _ry1 - min(_half, _bh / 2.0)
+                    _xs = ([_xlo] if _cols <= 1 else
+                           [_xlo + (_xhi - _xlo) * i / (_cols - 1)
+                            for i in range(_cols)])
+                    _ys = ([_ylo] if _rows <= 1 else
+                           [_ylo + (_yhi - _ylo) * j / (_rows - 1)
+                            for j in range(_rows)])
                     _offs = []
-                    for _dy in (-_step, 0, _step):
-                        for _dx in (-_step, 0, _step):
-                            _offs.append((_dx, _dy))
+                    for _yy0 in _ys:
+                        for _xx0 in _xs:
+                            _offs.append((_xx0, _yy0))
                     self.model_blocks = [
-                        {'idx': _i, 'dx': _dx, 'dy': _dy,
+                        {'idx': _i, 'cx': _cx, 'cy': _cy,
+                         'dx': _cx - self.locked[0],
+                         'dy': _cy - self.locked[1],
                          'hist': [], 'base': None, 'base_samples': [],
                          'ref': None, 'patch': None, 'stats': None,
                          'prob': None, 'tex': None, 'wd': None, 'peak': None,
                          'active': False, 'since': None, 'frames': 0,
                          'hold': 0.0, 'gray': False}
-                        for _i, (_dx, _dy) in enumerate(_offs)
+                        for _i, (_cx, _cy) in enumerate(_offs)
                     ]
+                    self._model_blocks_roi = _roi_now
                 _any_active = False
                 _any_strong = False
                 _any_gray = False
@@ -3552,8 +3579,8 @@ class BobberTracker:
                 _max_tex = None
                 _blocks_snapshot = []
                 for _blk in self.model_blocks:
-                    _cx = self.locked[0] + _blk['dx']
-                    _cy = self.locked[1] + _blk['dy']
+                    _cx = float(_blk.get('cx', self.locked[0] + _blk['dx']))
+                    _cy = float(_blk.get('cy', self.locked[1] + _blk['dy']))
                     rp, cp = bm['extract_patches'](
                         self.water_ref, small, _cx, _cy, bm['patch_size'])
                     _blk['ref'] = rp

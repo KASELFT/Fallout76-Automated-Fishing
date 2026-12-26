@@ -560,8 +560,9 @@ def _draw_model_view(bobber, state, now, frame_no):
     _blk = getattr(bobber, 'last_model_block', None)
     _bdx = getattr(bobber, 'last_model_block_dx', 0)
     _bdy = getattr(bobber, 'last_model_block_dy', 0)
-    _blk_txt = ('  block=%s/9 dx=%+d dy=%+d' % (
-        (_blk + 1) if isinstance(_blk, int) else '?', _bdx, _bdy)
+    _btot = len(getattr(bobber, 'model_blocks', None) or []) or 12
+    _blk_txt = ('  block=%s/%d dx=%+d dy=%+d' % (
+        (_blk + 1) if isinstance(_blk, int) else '?', _btot, _bdx, _bdy)
         if _blk is not None else '')
     cv2.putText(canvas, 'STATE %s  frame=%d  t=%.2f%s' % (
         state, frame_no, now, _blk_txt),
@@ -669,12 +670,13 @@ def _draw_model_view(bobber, state, now, frame_no):
 
 
 def _draw_model_blocks_row(bobber, canvas, y0=390):
-    """Draw the 3x3 block-model visions (circular center disk per block)."""
-    cv2.putText(canvas,
-                'MODEL BLOCKS 3x3 - each region center-disk view (yellow=active/bite, green=normal)',
-                (16, y0 + 18), cv2.FONT_HERSHEY_SIMPLEX, 0.52,
-                (0, 255, 255), 1, cv2.LINE_AA)
+    """Draw all block-model visions (4x3 = 12 full-ROI regions, circular)."""
     blocks = getattr(bobber, 'last_model_blocks', None) or []
+    _n = len(blocks) if blocks else 12
+    cv2.putText(canvas,
+                'MODEL BLOCKS 4x3 = %d regions - full landing ROI coverage (yellow=active/bite, green=normal)' % _n,
+                (16, y0 + 18), cv2.FONT_HERSHEY_SIMPLEX, 0.50,
+                (0, 255, 255), 1, cv2.LINE_AA)
     if not blocks:
         cv2.putText(canvas, 'waiting for block models...', (20, y0 + 60),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 200, 255), 1,
@@ -682,11 +684,15 @@ def _draw_model_blocks_row(bobber, canvas, y0=390):
         return
     yy, xx = np.ogrid[:64, :64]
     disk = ((xx - 32) ** 2 + (yy - 32) ** 2) <= (26 ** 2)
-    cell = 116
+    cols = 6
+    cell = 174
     sz = 92
-    for k, b in enumerate(blocks[:9]):
-        x = 14 + k * cell
-        y = y0 + 30
+    row_h = 128
+    for k, b in enumerate(blocks[:12]):
+        col = k % cols
+        row = k // cols
+        x = 14 + col * cell
+        y = y0 + 28 + row * row_h
         p = b.get('patch')
         if p is not None:
             g = cv2.cvtColor(p, cv2.COLOR_BGR2GRAY)
@@ -698,15 +704,15 @@ def _draw_model_blocks_row(bobber, canvas, y0=390):
             cv2.rectangle(canvas, (x, y), (x + sz - 1, y + sz - 1),
                           (60, 60, 60), -1)
         act = bool(b.get('active'))
-        col = (0, 255, 255) if act else (0, 180, 0)
+        col_c = (0, 255, 255) if act else (0, 180, 0)
         cv2.circle(canvas, (x + sz // 2, y + sz // 2),
-                   int(round(26 * sz / 64.0)), col, 2 if act else 1)
+                   int(round(26 * sz / 64.0)), col_c, 2 if act else 1)
         pr = b.get('prob')
         txt = '#%d %s' % (
             int(b.get('idx', k)) + 1,
             ('%.2f' % pr) if pr is not None else '--')
         cv2.putText(canvas, txt, (x + 2, y + sz + 17),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.44, col, 1, cv2.LINE_AA)
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.44, col_c, 1, cv2.LINE_AA)
         cv2.putText(canvas, 'dx%+d dy%+d' % (int(b.get('dx', 0)),
                                              int(b.get('dy', 0))),
                     (x + 2, y + sz + 32),
@@ -750,7 +756,7 @@ def _draw_live_preview(frame, state, prompts, dial, fish, ball, binfo,
                        bobber, bait_name, now, frame_no, play_mode=None,
                        vanilla_sector=None, fast_rect=None):
     """Compact always-on live preview: recognition overlay + model view."""
-    W, H = 1080, 540
+    W, H = 1080, 690
     canvas = np.full((H, W, 3), 16, dtype=np.uint8)
     lx, ly, lw, lh = 10, 10, 640, 360
     sh, sw = frame.shape[:2]
@@ -1124,7 +1130,7 @@ class LivePreview:
                 cw, ch, cx, cy = get_client_geometry(self.game_hwnd)
             except Exception:
                 cw = ch = cx = cy = 0
-        aspect = (1080.0 / 1188.0) if snap else (1080.0 / 540.0)
+        aspect = (1080.0 / 1188.0) if snap else (1080.0 / 690.0)
         max_inner_w = 900 if snap else 1080
         if cw > 0 and ch > 0 and (sw - (cx + cw) >= 720 or cx >= 720):
             right = sw - (cx + cw)
@@ -1159,8 +1165,8 @@ class LivePreview:
                 x = max(0, cx + cw - outer_w - 12)
                 y = max(0, cy + 12)
             return x, y, outer_w, outer_h
-        aspect = 1080.0 / 540.0
-        max_inner_h = 540
+        aspect = 1080.0 / 690.0
+        max_inner_h = 690
         max_inner_w = 1080
         if cw > 0 and ch > 0:
             max_inner_h = min(max_inner_h, max(140, int(ch * 0.36)))
