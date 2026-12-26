@@ -26,11 +26,12 @@ ml/weights/minigame_policy.npz    # 抓鱼 A/D 控制
 ### 当前咬钩规则
 
 ```text
-高置信度：prob >= 0.92 → 直接亮黄（忽略纹理阈值）
+视觉消失门控：未确认浮漂消失（水流/假咬）时不亮黄、不报簇
+高置信度：视觉确认消失后 prob >= 0.92 → 直接亮黄（忽略纹理阈值）
 标记点附近（约 44px，约 9 块）：prob >= 0.48 且 tx < 0.88  或  prob >= 0.28 且 tx < 0.66
 其他区域：prob >= 0.72 且 tx < 0.78  或  prob >= 0.52 且 tx < 0.56
 常规连通簇：标记簇 >=3 块且 >=0.12 秒；普通簇 >=5 块且 >=0.14 秒（配合视觉消失门控）
-持续强簇：连通簇 >=7 块、prob >= 0.95、持续 >= 0.50 秒 → 直接触发
+持续强簇：视觉确认消失后，连通簇 >=7 块、prob >= 0.95、持续 >= 0.50 秒 → 直接触发
 规则回退：颜色持续消失 / 水面参照回归 / 模板相关性下降
 ```
 
@@ -57,6 +58,7 @@ ml/weights/minigame_policy.npz    # 抓鱼 A/D 控制
 - `train_bite_model.py`：纯 NumPy 训练、合成沉下样本、亮度/噪声/雨丝增强
 - `train_minigame.py` / `minigame_model.py`：抓鱼 A/D 控制策略训练与运行时推理
 - `train_landing.py` / `landing_model.py`：鱼饵落水位置定位模型训练与运行时 ROI 扫描
+- `collect_hard_water.py` / `train_hard_spot.py`：难钓点长录屏采集与硬负样本微调训练
 - `train_waterflow.py`：水流/假饵动作持续训练；从真实水面块/浮漂块生成普通水流、浮漂随流、快速抖动、短促浅下沉、左右漂移等负样本，以及水流中真实消失正样本，并对现有权重做小步微调
 
 ### 水流与假饵动作训练
@@ -113,6 +115,20 @@ python ml/train_minigame.py --epochs 55 --sim-episodes 260 --seed 3
 ```
 
 模型结构：`16 → 48(ReLU) → 3(softmax)`，约 900 参数，纯 NumPy 推理。
+
+## 难钓点硬负样本训练
+
+针对基础水流大量亮黄的位置，可录制长时间原始视频并用游戏结果自动标注：
+
+```bat
+python ml/collect_hard_water.py --duration 180 --fps 12
+python ml/train_hard_spot.py --session local_artifacts/hard_spot/session_XXXXXXXX_XXXXXX --epochs 350 --lr 0.0012 --generic-n-each 5
+```
+
+- `collect_hard_water.py`：正常运行自动钓鱼并同步录制 1280×720 全画面 + 时间戳；配合对应 `trace.jsonl` 自动判定每次提竿是否真正进入小游戏；
+- `train_hard_spot.py`：把未进入小游戏的抛竿帧全部作为硬负样本（普通水流、假饵抖动），进入小游戏的消失帧作为真实正样本，并用真实水面/浮漂块生成合成消失正样本；同时混入 `testpair` 场景与通用水流数据避免遗忘；
+- 记录验证（session_20261226_232703）：硬负样本高置信(≥0.92)比例 13.7% → 0.3%，正样本召回 0.97；真实 testpair2/3 正常漂浮误触发 0；
+- 实机验证（session_20261226_233945，使用视觉消失门控 + 新权重）：3 次真实咬钩全部成功触发并进入抓鱼小游戏，0 次流水/假咬误提竿。
 
 ## 训练数据来源
 

@@ -4135,6 +4135,17 @@ class BobberTracker:
         visually_gone = bool((self._center_gone_streak >= 2) or
                              (not present) or self.miss_frames >= 2 or
                              (not chroma_reliable and corr_low))
+        if not visually_gone:
+            # Hard water / fake jitter with the bobber still visible: do not
+            # light any model block yellow or report a yellow cluster, even
+            # if the raw network probability is high.
+            for _sn in (getattr(self, 'last_model_blocks', None) or []):
+                _sn['active_raw'] = False
+                _sn['active'] = False
+            self.last_model_cluster_size = 0
+            self.last_model_cluster = []
+            self.last_model_active = False
+            self._highlight_block_idx = None
         disappeared_ok = bool(
             visually_gone and
             (ref_gone or
@@ -4162,6 +4173,7 @@ class BobberTracker:
         # even when center-color presence stays high on orange water.
         sustained_cluster = bool(
             model_decision_enabled and self.model_base is not None and
+            visually_gone and
             _csize >= 7 and self.disappear_frames >= 2 and hold_s >= 0.50 and
             prob is not None and prob >= 0.95)
         cluster_ok = bool((model_decision_enabled and self.model_base is not None and
