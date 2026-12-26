@@ -4143,9 +4143,17 @@ class BobberTracker:
         _absence_color = bool((not present) or self.miss_frames >= 2)
         _cdb = self.center_diff_base
         if _cdb is not None and _cdb >= 8.0 and center_diff is not None:
-            # high-contrast scenes: center-disk residual is authoritative;
-            # colour/correlation artefacts on ripples must not bypass it.
-            visually_gone = bool(self._center_gone_streak >= 2)
+            # High-contrast scenes: accept center residual below 36% (2 frames),
+            # OR color/correlation-confirmed absence when the center residual
+            # ALSO drops clearly below baseline (<65%).  The second branch is
+            # needed because flowing water can keep residual at ~40-60% even
+            # after the bobber vanished, while a visible bobber on currents
+            # stays ~0.7-1.5x baseline and is still rejected.
+            _cd_drop = bool(center_diff < _cdb * 0.65)
+            visually_gone = bool(
+                self._center_gone_streak >= 2 or
+                ((_absence_color or not chroma_reliable) and corr_low and
+                 _cd_drop))
         elif _cdb is not None and _cdb < 8.0:
             # low-contrast night: center residual is noisy, use colour count
             # disappearance (fast when bobber really vanished) or corr drop.
