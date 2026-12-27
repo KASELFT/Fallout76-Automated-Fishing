@@ -1004,6 +1004,7 @@ class LivePreview:
         self._hwnd = None
         self._wndproc = None
         self._clean_bg = None
+        self._excluded_from_capture = False
         self._class_name = 'AutomatedFishingPreview_%d' % os.getpid()
         self._thread = None
         self._ready = threading.Event()
@@ -1230,8 +1231,8 @@ class LivePreview:
         max_inner_h = 870
         max_inner_w = 1080
         if cw > 0 and ch > 0:
-            max_inner_h = min(max_inner_h, max(140, int(ch * 0.55)))
-            max_inner_w = min(max_inner_w, max(220, int(cw * 0.38)))
+            max_inner_h = min(max_inner_h, max(140, int(ch * 0.42)))
+            max_inner_w = min(max_inner_w, max(220, int(cw * 0.30)))
         else:
             max_inner_w = 1080 if sw >= 2560 else (800 if sw >= 1920 else 560)
             max_inner_h = int(round(max_inner_w / aspect))
@@ -1271,6 +1272,19 @@ class LivePreview:
             self.user32.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE
             self.user32.SetWindowPos(hwnd, -1, x, y, ww, wh,
                                      0x0010 | 0x0040)  # NOACTIVATE|SHOWWINDOW
+            # Exclude the preview overlay from desktop capture (Win10 2004+).
+            # Without this, StretchDIBits/BitBlt of the game client includes
+            # preview pixels; the old fallback pasted a stale startup frame
+            # over the dial region, breaking auto A/D whenever the preview
+            # overlapped the right-side minigame dial.
+            try:
+                self.user32.SetWindowDisplayAffinity.argtypes = [
+                    wintypes.HWND, wintypes.DWORD]
+                self.user32.SetWindowDisplayAffinity.restype = wintypes.BOOL
+                self._excluded_from_capture = bool(
+                    self.user32.SetWindowDisplayAffinity(hwnd, 0x11))
+            except Exception:
+                self._excluded_from_capture = False
             self._draw(hwnd)
             return True
         except Exception as ex:
@@ -1424,7 +1438,8 @@ class LivePreview:
         pre-preview game frame before any vision processing.
         """
         if (not self.enabled or frame is None or self._hwnd is None or
-                is_fast or self._clean_bg is None or
+                is_fast or self._excluded_from_capture or
+                self._clean_bg is None or
                 self._clean_bg.shape[:2] != frame.shape[:2]):
             return frame
         try:
@@ -4470,8 +4485,13 @@ def main():
                     prev_preview_mode = live_preview.mode
                     last_preview_time = 0.0
                 if live_preview.mode == 'snapshot':
-                    # Live fishing_snapshot.png content (all panels) at ~3 fps.
-                    if t_pv - last_preview_time >= 0.30:
+                    # Live fishing_snapshot.png content (all panels).  Skip
+                    # heavy full-canvas rendering during BOBBERING/MINIGAME:
+                    # it runs in the control loop and stalled bite detection
+                    # (the hook was missed when SNAPSHOT mode was active).
+                    if state in ('BOBBERING', 'MINIGAME'):
+                        pass
+                    elif t_pv - last_preview_time >= 0.50:
                         last_preview_time = t_pv
                         try:
                             sframe = frame if not is_fast_frame else (
