@@ -1,5 +1,7 @@
 # Automated-Fishing（Fallout 76 AutoFish）
 
+当前版本：**v1.4.6**
+
 **简体中文** | [English](README.en.md)
 
 外部屏幕视觉 + 键鼠模拟的《辐射76》自动钓鱼工具，只支持原版 A/D 扇形小游戏，不需要安装任何模组，也不读写游戏内存。
