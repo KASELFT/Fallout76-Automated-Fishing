@@ -24,7 +24,7 @@ local_artifacts/
 caught_fish.txt
 build/
 dist/*
-!dist/Automated-Fishing-portable-win64.zip
+!dist/Automated-Fishing-portable-win64-v*.zip
 *.spec
 ml/__pycache__/
 ml/weights/*
