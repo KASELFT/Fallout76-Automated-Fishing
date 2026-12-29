@@ -1,5 +1,7 @@
 # Automated-Fishing (Fallout 76 AutoFish)
 
+Current version: **v1.4.6**
+
 [简体中文](README.md) | **English**
 
 External screen-vision + keyboard/mouse automation for fishing in Fallout 76. It supports only the vanilla A/D wedge minigame, requires no mods, and does not read or modify game memory.
