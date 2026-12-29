@@ -54,6 +54,8 @@ else:
     BASE_DIR = os.path.dirname(os.path.abspath(__file__))
     RES_DIR = BASE_DIR
 
+APP_VERSION = '1.4.6'
+
 
 def _display_path(p):
     """Path safe to print/log: repo-relative when inside the project, else basename."""
@@ -995,7 +997,7 @@ class LivePreview:
     """
 
     def __init__(self, game_hwnd=None, enabled=True,
-                 title='Automated Fishing - Live Preview', mode='live'):
+                 title='Automated Fishing v%s - Live Preview' % APP_VERSION, mode='live'):
         self.title = title
         self.game_hwnd = game_hwnd
         self.enabled = bool(enabled)
@@ -1959,6 +1961,8 @@ def offline_analyze(path, template_dir, ui_scale):
 
 def main():
     ap = argparse.ArgumentParser(description='Fallout 76 自动钓鱼（视觉识别 + 键鼠模拟）')
+    ap.add_argument('--version', action='version',
+                    version='Automated-Fishing v%s' % APP_VERSION)
     ap.add_argument('--dry-run', action='store_true', help='只识别并打印状态，不发送键鼠输入')
     ap.add_argument('--debug', action='store_true', help='状态变化/定时保存标注截图到 debug_out/')
     ap.add_argument('--fps', type=float, default=120.0,
@@ -2107,7 +2111,7 @@ def main():
             return '\n'.join(out)
 
         print(_render_3d('Automated-Fishing'))
-        print('  Automated-Fishing  /  Fallout 76 自动钓鱼辅助')
+        print('  Automated-Fishing v%s  /  Fallout 76 自动钓鱼辅助' % APP_VERSION)
         print('=' * 72)
         print(' 注意事项:')
         print('  1. 尽量选择水面干净、开阔、没有漂浮物/水草/浮木/岩石倒影的钓点')
@@ -2256,8 +2260,8 @@ def main():
             mp = os.path.join(RES_DIR, 'ml', 'weights', 'bite_model.npz')
             model_ok = bool(os.path.isfile(mp) and bb.load_bite_model(mp))
             ps_ok = os.path.isfile(os.path.join(RES_DIR, 'tools', 'win_ocr.ps1'))
-            print('CHECK: templates=%d model=%s ocr_script=%s' % (
-                len(vv.templates), model_ok, ps_ok))
+            print('CHECK: version=v%s templates=%d model=%s ocr_script=%s' % (
+                APP_VERSION, len(vv.templates), model_ok, ps_ok))
             print('CHECK', 'PASS' if (model_ok and ps_ok) else 'FAIL')
             return 0 if (model_ok and ps_ok) else 1
         except Exception as ex:
@@ -2463,6 +2467,7 @@ def main():
             gcw, gch, gsx, gsy = get_client_geometry(hwnd)
             trace.set_meta({
                 'created': time.strftime('%Y-%m-%d %H:%M:%S'),
+                'version': APP_VERSION,
                 'client': [gcw, gch],
                 'capture_mode': args.capture_mode,
                 'bait_mode': args.bait_mode,
@@ -2701,7 +2706,7 @@ def main():
     print('  1. 尽量选择水面干净、开阔、没有漂浮物/水草/浮木/岩石倒影的钓点')
     print('  2. 鱼漂/鱼饵请使用与钓点水面和背景颜色完全不同的颜色')
     print('')
-    print(' Fallout 76 自动钓鱼')
+    print(' Fallout 76 自动钓鱼  v%s' % APP_VERSION)
     cw, ch, sx, sy = get_client_geometry(hwnd)
     print(' 客户区: %dx%d' % (cw, ch))
     if hk_start is not None:
